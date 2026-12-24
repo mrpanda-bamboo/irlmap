@@ -1,0 +1,17 @@
+[package]
+name = "irlmap_native"
+version = "0.1.0"
+edition = "2021"
+description = "Hot loops of the irlmap track builder (BC1 compression, point/segment projection), called via ctypes"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

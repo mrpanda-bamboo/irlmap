@@ -1,0 +1,8 @@
+{
+ "title": "Bern Altstadt",
+ "mode": "area",
+ "center": [46.9475, 7.4430],
+ "size_m": 2048,
+ "waypoints": [],
+ "corridor_m": 250
+}

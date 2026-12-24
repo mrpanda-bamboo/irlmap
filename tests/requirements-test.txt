@@ -1,0 +1,8 @@
+pytest
+numpy
+pillow
+flask
+requests
+psutil
+pyproj      # optional: exact LV95 reference
+lupa        # optional: Lua syntax check with LuaJIT

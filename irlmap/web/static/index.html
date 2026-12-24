@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>irlmap</title>
+<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Inter+Tight:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="/static/looks.css">
+</head>
+<body>
+<!-- Looks "Telemetry" and "Liquid Glass": satellite image on 3D terrain (full window behind glass, or in the track page) -->
+<div class="look-bg" id="lookBg" hidden></div>
+<div id="lookMap"></div>
+<header class="titlebar pywebview-drag-region" id="titlebar">
+  <div class="tb-brand pywebview-drag-region"><img src="/static/logo.svg" alt=""><span>irlmap</span></div>
+  <div class="tb-buttons" id="tbButtons" hidden>
+    <button id="tbMin" title="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6.5h8" stroke="currentColor" stroke-width="1.1"/></svg></button>
+    <button id="tbMax" title="Maximize"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.1"/></svg></button>
+    <button id="tbClose" class="close" title="Close"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+
+<div class="app">
+  <aside class="sidebar">
+    <nav>
+      <button class="nav-item active" data-view="library" title="Library">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 9.5h17" stroke="currentColor" stroke-width="1.7"/></svg>
+        Library
+      </button>
+      <button class="nav-item" data-view="create" title="New Track">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        New Track
+      </button>
+      <button class="nav-item" data-view="jobs" title="Builds">
+        <svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        Builds <span class="count" id="jobCount" hidden></span>
+      </button>
+      <button class="nav-item" data-view="settings" title="Settings">
+        <svg viewBox="0 0 24 24"><path d="M10.3 3.6h3.4l.5 2.4a6.8 6.8 0 0 1 1.7 1l2.3-.8 1.7 2.9-1.8 1.6a6.9 6.9 0 0 1 0 2l1.8 1.6-1.7 2.9-2.3-.8a6.8 6.8 0 0 1-1.7 1l-.5 2.4h-3.4l-.5-2.4a6.8 6.8 0 0 1-1.7-1l-2.3.8-1.7-2.9 1.8-1.6a6.9 6.9 0 0 1 0-2L4.1 9.1l1.7-2.9 2.3.8a6.8 6.8 0 0 1 1.7-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+        Settings <span class="count warn" id="errCount" hidden></span>
+      </button>
+    </nav>
+    <div class="section-label">Tracks</div>
+    <ul class="track-list" id="trackList"></ul>
+    <div class="app-version" id="appVersion"></div>
+  </aside>
+
+  <main>
+    <!-- Library -->
+    <section class="view active" id="view-library">
+      <div class="empty" id="emptyLibrary">
+        <img class="empty-logo" src="/static/logo.svg" alt="">
+        <h1>No tracks yet</h1>
+        <p>Pick a road or an area anywhere in Switzerland and irlmap turns it into a drivable Assetto Corsa track.</p>
+        <button class="btn primary" data-goto="create">Build your first track</button>
+      </div>
+      <div class="detail" id="detail" hidden>
+        <div class="hero">
+          <img id="heroImg" alt="">
+          <div class="hero-map" id="heroMapSlot"></div>
+          <div class="look-chip num" id="lookChip">SWISSIMAGE · 3D TERRAIN</div>
+          <button class="btn glass hero-btn" id="preview3dBtn">
+            <svg viewBox="0 0 24 24"><path d="M3 17l5-7 4 5 3-3 6 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/><circle cx="16.5" cy="7" r="1.8" fill="currentColor"/></svg>
+            3D preview
+          </button>
+        </div>
+        <div class="detail-body">
+          <div class="detail-head">
+            <div>
+              <div class="eyebrow" id="dMode"></div>
+              <h1 id="dTitle"></h1>
+              <div class="meta" id="dMeta"></div>
+            </div>
+            <dl class="look-stats" id="lookStats"></dl>
+            <div class="head-actions">
+            <button class="icon-btn" id="folderBtn" title="Show track folder">
+              <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+            </button>
+            <button class="icon-btn" id="rebuildBtn" title="Rebuild with the latest version">
+              <svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button class="icon-btn" id="deleteBtn" title="Delete track">
+              <svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+            </button>
+            </div>
+          </div>
+          <div class="notice" id="dOutdated" hidden>
+            <span id="dOutdatedText"></span>
+            <button class="btn tinted small" id="dRebuild">Rebuild</button>
+          </div>
+
+          <div class="cards">
+            <button class="card car-card" id="carCard">
+              <img id="carImg" alt="">
+              <div class="car-card-text">
+                <div class="card-label">Car</div>
+                <div class="card-value" id="carName">Choose</div>
+                <div class="card-sub" id="carSkin"></div>
+              </div>
+              <span class="wheel-badge" id="carWheel"></span>
+            </button>
+            <div class="card">
+              <div class="card-label">Time of day <span id="timeVal" class="num"></span></div>
+              <input type="range" id="timeRange" min="480" max="1080" step="15" value="780">
+            </div>
+            <div class="card">
+              <div class="card-label">Weather</div>
+              <div class="segmented small" id="weatherSeg"></div>
+            </div>
+          </div>
+          <div class="drive-row">
+            <button class="btn primary large" id="driveBtn">
+              <svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>
+              Drive
+            </button>
+            <button class="btn plain" id="courseBtn" hidden>Start &amp; finish</button>
+          </div>
+          <div class="hint" id="driveHint"></div>
+          <section class="tele-charts" id="teleCharts" aria-label="Road profile" hidden>
+            <div class="tele-box tele-elev"><div class="tele-h"><b>Elevation</b><span class="num" id="teleElevR"></span></div><svg id="teleElev" viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-label="Elevation along the road"></svg></div>
+            <div class="tele-box"><div class="tele-h"><b>Gradient</b><span class="num" id="teleGradR"></span></div><svg id="teleGrad" viewBox="0 0 1000 120" preserveAspectRatio="none" role="img" aria-label="Gradient along the road"></svg></div>
+            <div class="tele-box"><div class="tele-h"><b>Corner sharpness</b><span class="num">1/r</span></div><svg id="teleCurv" viewBox="0 0 1000 80" preserveAspectRatio="none" role="img" aria-label="Corner sharpness along the road"></svg></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- Create -->
+    <section class="view" id="view-create">
+      <div id="map"></div>
+      <div class="map-tools">
+        <div class="segmented small glass" id="mapStyle">
+          <button class="on" data-style="map">Map</button><button data-style="photo">Aerial</button>
+        </div>
+        <button class="btn glass small" id="createPreviewBtn" disabled>
+          <svg viewBox="0 0 24 24"><path d="M3 17l5-7 4 5 3-3 6 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>
+          3D preview
+        </button>
+      </div>
+      <div class="panel glass" id="createPanel">
+        <div class="editing" id="editingBanner" hidden>
+          Editing <b id="editingTitle"></b>
+          <button class="link" id="editCancel">Stop editing</button>
+        </div>
+        <div class="segmented" id="modeSeg">
+          <button class="on" data-mode="route">Road</button><button data-mode="area">Area</button>
+        </div>
+        <div class="search">
+          <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <input id="q" type="search" placeholder="Search a place, street or pass" autocomplete="off" spellcheck="false">
+          <ul class="suggest" id="suggest"></ul>
+        </div>
+        <div class="ideas-row">
+          <input id="ideasPlace" type="search" placeholder="Near which place? e.g. Glarus" autocomplete="off" spellcheck="false" hidden>
+          <button class="btn tinted" id="ideasBtn">Suggest roads</button>
+        </div>
+        <div class="ideas" id="ideas" hidden></div>
+
+        <div id="routeUI">
+          <p class="help" id="routeHelp">Click the map to set the <b>start</b>, then the <b>finish</b>. More clicks add stops along the way. Drag points to move them.</p>
+          <ol class="waypoints" id="wpList"></ol>
+          <div class="route-stats" id="routeStats" hidden>
+            <div><span class="num" id="rsKm">–</span><small>km</small></div>
+            <div><span class="num" id="rsMin">–</span><small>min driving</small></div>
+          </div>
+          <label class="field">Surroundings width <span class="num" id="corrVal">250 m</span>
+            <input type="range" id="corridor" min="100" max="500" step="50" value="250">
+          </label>
+        </div>
+
+        <div id="areaUI" hidden>
+          <p class="help">Click the map to set the centre of the area.</p>
+          <div class="segmented small" id="sizeSeg">
+            <button data-size="1024">1 km</button><button class="on" data-size="2048">2 km</button><button data-size="3072">3 km</button><button data-size="4096">4 km</button>
+          </div>
+        </div>
+
+        <label class="field">Name
+          <input type="text" id="title" placeholder="e.g. Klausenpass" maxlength="48">
+        </label>
+        <button class="btn primary wide" id="buildBtn" disabled>Build track</button>
+        <button class="btn plain wide" id="resetBtn">Clear</button>
+      </div>
+
+      <div class="progress-card glass" id="progressCard" hidden>
+        <div class="pc-head">
+          <div class="spinner" id="spinner"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="pc-text">
+            <div class="pc-title" id="pcTitle">Building track</div>
+            <div class="pc-label" id="pcLabel">Preparing …</div>
+          </div>
+          <div class="pc-pct num" id="pcPct">0 %</div>
+        </div>
+        <div class="bar"><div class="fill" id="pcFill"></div></div>
+        <div class="pc-foot">
+          <span id="pcTime" class="num"></span>
+          <span class="pc-ctl">
+            <button class="link" id="pcPause">Pause</button>
+            <button class="link danger" id="pcCancel">Cancel</button>
+            <button class="link" id="logToggle">Details</button>
+          </span>
+        </div>
+        <pre class="log" id="pcLog" hidden></pre>
+        <div class="pc-actions" id="pcActions" hidden>
+          <button class="btn primary" id="pcDrive">Drive now</button>
+          <button class="btn plain" id="pcClose">Close</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Builds -->
+    <section class="view" id="view-jobs">
+      <div class="jobs-page">
+        <h1>Builds</h1>
+        <p class="sub-head">Builds run one after another. Pause one to free your connection, edit it to change its name or size, or cancel it.</p>
+        <div class="jobs" id="jobList"></div>
+        <div class="empty-jobs" id="noJobs">No builds running. Start one under <button class="link" data-goto="create">New Track</button>.</div>
+      </div>
+    </section>
+    <!-- Settings -->
+    <section class="view" id="view-settings">
+      <div class="page settings-page">
+        <h1>Settings</h1>
+        <p class="sub-head">Launcher preferences and Assetto Corsa's own settings. Changes are saved at once and used at the next start.</p>
+        <div class="banner" id="runningBanner" hidden>Assetto Corsa is running. Changes to its settings apply the next time it starts.</div>
+        <div class="set-nav" id="setNav"></div>
+        <div id="setGroups"></div>
+      </div>
+    </section>
+
+    <!-- Logs -->
+    <section class="view" id="view-logs">
+      <div class="logs-page">
+        <div class="logs-side">
+          <button class="link back-link" data-goto="settings">‹ Settings</button>
+          <h1>Logs</h1>
+          <div class="section-label">Live</div>
+          <ul class="log-list" id="logLive"></ul>
+          <div class="section-label">Builds</div>
+          <ul class="log-list" id="logBuilds"></ul>
+        </div>
+        <div class="logs-main">
+          <div class="logs-tools">
+            <div class="logs-title"><b id="logName">Launcher</b><span id="logPath" class="path"></span></div>
+            <div class="segmented small" id="logLevel">
+              <button data-level="all" class="on">All</button><button data-level="warnings">Warnings</button><button data-level="errors">Errors</button>
+            </div>
+            <input type="search" id="logSearch" placeholder="Filter">
+            <label class="switch small"><input type="checkbox" id="logFollow" checked><span class="track"></span>Follow</label>
+            <button class="btn plain small" id="logCopy">Copy</button>
+            <button class="btn plain small" id="logOpen">Show in folder</button>
+          </div>
+          <div class="log-view" id="logView"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Car picker -->
+<div class="sheet-backdrop" id="carSheet" hidden>
+  <div class="sheet">
+    <div class="sheet-head">
+      <button class="icon-btn back" id="paintBack" hidden title="Back to cars"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <h2 id="sheetTitle">Choose a car</h2>
+      <button class="icon-btn" id="carClose" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>
+    </div>
+    <div id="carPane">
+      <div class="sheet-tools">
+        <div class="search sheet-search">
+          <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <input id="carQ" type="search" placeholder="Brand or model" autocomplete="off">
+        </div>
+        <div class="chips" id="carCats"></div>
+        <label class="switch small"><input type="checkbox" id="showLocked"><span class="track"></span> Cars I don't own</label>
+      </div>
+      <div class="car-grid" id="carGrid"></div>
+    </div>
+    <div id="paintPane" hidden>
+      <div class="paint">
+        <img id="paintPreview" alt="">
+        <div class="paint-side">
+          <div class="paint-name" id="paintCar"></div>
+          <div class="paint-skin" id="paintSkin"></div>
+          <div class="swatches" id="swatches"></div>
+          <button class="btn primary wide" id="paintDone">Use this car</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 3D preview -->
+<div class="preview3d" id="preview3d" hidden>
+  <div id="map3d"></div>
+  <div class="p3d-head glass">
+    <div><div class="eyebrow">3D preview</div><div class="p3d-title" id="p3dTitle"></div></div>
+    <button class="icon-btn" id="p3dClose" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>
+  </div>
+  <div class="fly-bar glass" id="p3dBar">
+    <button class="icon-btn" id="p3dPlay" title="Play / pause"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg></button>
+    <input type="range" id="p3dPos" min="0" max="1000" value="0">
+    <span class="num" id="p3dKm">0.0 km</span>
+  </div>
+  <div class="p3d-note">Approximate look from swisstopo aerial imagery and terrain. The track adds 3D buildings, trees and road markings.</div>
+</div>
+
+<!-- start / finish on the map -->
+<div class="preview3d course-edit" id="courseEdit" hidden>
+  <div id="mapCourse"></div>
+  <div class="p3d-head glass">
+    <div><div class="eyebrow">Start &amp; finish</div><div class="p3d-title" id="ceTitle"></div>
+      <div class="ce-help" id="ceHelp"></div></div>
+    <button class="icon-btn" id="ceClose" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>
+  </div>
+  <div class="fly-bar glass ce-bar">
+    <span class="num" id="ceLen">–</span>
+    <button class="btn plain small" id="ceReset">Whole road</button>
+    <button class="btn primary small" id="ceSave">Save</button>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="/static/app.js"></script>
+<script src="/static/settings.js"></script>
+<script src="/static/looks.js"></script>
+</body>
+</html>

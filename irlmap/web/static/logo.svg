@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a9bff"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="valley" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b2a8a" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#081d63" stop-opacity="0.85"/>
+    </linearGradient>
+    <clipPath id="sq">
+      <rect x="6" y="6" width="244" height="244" rx="58"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="256" height="256" fill="url(#sky)"/>
+    <path d="M-10 168 L62 92 L96 124 L150 62 L222 140 L266 112 L266 266 L-10 266Z" fill="url(#ridge)"/>
+    <path d="M150 62 L168 81.5 L159 78 L151 86 L142 77.5 L133.8 80.6Z" fill="#ffffff" opacity="0.92"/>
+    <path d="M-10 196 C40 170 80 178 128 186 S220 176 266 160 L266 266 L-10 266Z" fill="url(#valley)"/>
+    <path d="M58 222 C96 222 112 206 104 190 C96 174 120 164 146 166 C176 168 190 150 176 136 C164 124 178 110 198 108"
+          fill="none" stroke="#ffffff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M58 222 C96 222 112 206 104 190 C96 174 120 164 146 166 C176 168 190 150 176 136 C164 124 178 110 198 108"
+          fill="none" stroke="#1d4ed8" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 9" opacity="0.75"/>
+    <circle cx="198" cy="108" r="11" fill="#ffffff"/>
+    <circle cx="198" cy="108" r="4.5" fill="#ff453a"/>
+  </g>
+</svg>

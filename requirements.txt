@@ -1,0 +1,6 @@
+numpy
+pillow
+requests
+flask
+pywebview
+psutil>=5.9

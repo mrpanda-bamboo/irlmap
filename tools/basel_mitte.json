@@ -1,0 +1,8 @@
+{
+ "title": "Basel Mitte",
+ "mode": "area",
+ "center": [47.5560, 7.5895],
+ "size_m": 2048,
+ "waypoints": [],
+ "corridor_m": 250
+}

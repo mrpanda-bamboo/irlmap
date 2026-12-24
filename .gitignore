@@ -1,0 +1,22 @@
+# Python / Rust
+__pycache__/
+*.pyc
+.pytest_cache/
+target/
+
+# created while running (downloads, settings, drives, logs)
+cache/
+output/
+logs/
+settings.json
+stats.json
+build_times.json
+.startmenu
+
+# built program: goes into a GitHub release, not into the repository
+*.exe
+
+# private working files
+CLAUDE.md
+_backup_*/
+_*.patch

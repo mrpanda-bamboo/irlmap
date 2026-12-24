@@ -1,0 +1,17 @@
+{
+ "title": "Glarus \u2013 Netstal",
+ "mode": "route",
+ "center": null,
+ "size_m": 2048,
+ "waypoints": [
+  [
+   47.0405,
+   9.068
+  ],
+  [
+   47.0636,
+   9.0567
+  ]
+ ],
+ "corridor_m": 250
+}
