@@ -185,6 +185,73 @@ def level_tracks(tiles, ways, dem, roads, log=print) -> int:
     return moved
 
 
+CUT_FROM = 0.5       # m the ground must lie over the rails to be cut away
+CUT_HALF = 2.6       # m beside the track centre: the floor of the cutting
+CUT_REACH = 5.2      # ... to where its banks go
+CUT_BANK = 1.8       # m up per metre out
+CUT_THIN = (6.0, 7.5, 9.0)   # m beside the track: ground down at its level there = no bank left between (a row of teeth)
+
+
+def cut_banks(tiles, net, roads, log=print, ground=None) -> int:
+    """No track runs through a bank: a line comes down from a bridge at a railway's grade while the ground drops at
+    once, so the rails vanished in the ground for 60 m. The ground over them becomes a cutting. Not inside a
+    carriageway. Returns the vertices lowered."""
+    from ..geo import TILE
+    P, H, F = [], [], []
+    for w, q, s, h, g in net:
+        if tracks.on_bridge(w) or not (g > h + CUT_FROM - 0.2).any():
+            continue
+        p, hp = net.fine(q, s, h, 1.0)
+        gp = net.fine(q, s, g, 1.0)[1]
+        m = gp > hp + CUT_FROM
+        m[1:-1] |= m[:-2] | m[2:]
+        P.append(p[m])
+        H.append(hp[m] - tracks.RAIL_ABOVE)
+        left = tracks._left(p)[m]
+        reach = np.full((int(m.sum()), 2), CUT_REACH)       # (left, right: how far the ground is level with the track)
+        for e, sd in enumerate((1.0, -1.0)):
+            for far in reversed(CUT_THIN if ground is not None else ()):
+                z = np.array([tracks._num(ground(*x)) for x in P[-1] + sd * far * left])
+                reach[z < H[-1] + 0.5, e] = far
+        F.append(np.column_stack([left, reach]))
+    if not P or not len(P := np.concatenate(P)):
+        return 0
+    H, F = np.concatenate(H), np.concatenate(F)
+    far = CUT_THIN[-1]
+    built = [(oj, si) for oj, o in enumerate(roads) if o.z is not None and not o.tunnel for si in range(len(o.pts) - 1)
+             if o.keep is None or o.keep[si] or o.keep[si + 1]]
+    ra = np.array([roads[o].pts[s] for o, s in built]).reshape(-1, 2)
+    moved = 0
+    for t in tiles:
+        mid = np.array([t.i + 0.5, t.j + 0.5]) * TILE
+        k = np.flatnonzero((np.abs(P - mid) < TILE / 2 + far).all(axis=1))
+        if not len(k):
+            continue
+        V = t.positions
+        m = np.flatnonzero((V[:, :2] > P[k].min(axis=0) - far).all(axis=1) & (V[:, :2] < P[k].max(axis=0) + far).all(axis=1))
+        if not len(m):
+            continue
+        top = np.full(len(m), np.inf)
+        for i in k:
+            r = V[m, :2] - P[i]
+            d = np.hypot(*r.T)
+            to = np.where(r @ F[i, :2] > 0, F[i, 2], F[i, 3])
+            on = d < to
+            bank = np.where(to > CUT_REACH, 0.0, CUT_BANK)
+            top[on] = np.minimum(top[on], H[i] + (bank * np.maximum(d - CUT_HALF, 0.0))[on])
+        lower = V[m, 2] > top + 0.01
+        m, top = m[lower], top[lower]
+        near = np.flatnonzero((np.abs(ra - mid) < TILE / 2 + 20).all(axis=1)) if len(ra) else []
+        if len(near) and len(m):
+            free = ~R.within_carriageway(roads, [built[c] for c in near], V[m, :2], 0.8)
+            m, top = m[free], top[free]
+        V[m, 2] = top
+        moved += len(m)
+    if moved:
+        log(f"Railways: {moved} ground points over tracks cut away")
+    return moved
+
+
 def build(ways, roads, index, ground, log=print, pave=None, deck=None, viaducts=None, net=None) -> Mesh:
     """Main-line, yard and siding tracks in ballast (rails in streets: scene/tram.py). net: tracks.Network with
     the height of every track (made here from pave = DrawnSurface of the paving and deck(x, y) = the surface

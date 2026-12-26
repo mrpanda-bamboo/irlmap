@@ -484,6 +484,8 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     rail_bridges = Mesh()     # (viaducts stand over roads: not cleared under them like the rest)
     pave_drawn = signage_mod.DrawnSurface(None, None, meshes=[paved.mesh])
     net = tracks_mod.Network(data.ways, ground_at, tracks_mod.Surfaces(signage_mod._drawn(roads, index), pave_drawn), dsm.sample)
+    if railways_mod.cut_banks(tiles, net, roads, log, ground_at):
+        _, ground_at = validate._tile_sampler(tiles)
     roadside.extend(railways_mod.build(data.ways, roads, index, ground_at, log, pave=pave_drawn, viaducts=rail_bridges, net=net))
     from .scene import tram as tram_mod
     tram_rails, tram_slabs, tram_tops = tram_mod.build(data.ways, roads, index, ground_at, paved.mesh, log=log, net=net)

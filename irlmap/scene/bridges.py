@@ -466,13 +466,15 @@ def _joint(every, roads, ri, pts, out, off, z):
     return w, zo
 
 
-def _no_stubs(blocked, short=STUB):
-    """Open stretches of fewer than `short` segments between two blocked ones get no parapet."""
+def _no_stubs(blocked, short=STUB, alone=False):
+    """Open stretches of fewer than `short` segments between two blocked ones get no parapet; alone: nor one at
+    an end of the bridge (no other piece carries it on there: a loose block at the foot of a ramp)."""
     b = blocked.copy()
     open_ = np.flatnonzero(~blocked)
     if len(open_):
         for run in np.split(open_, np.flatnonzero(np.diff(open_) > 1) + 1):
-            if run[0] > 0 and run[-1] < len(b) - 1 and len(run) - 1 < short:
+            ends = int(run[0] == 0) + int(run[-1] == len(b) - 1)
+            if len(run) - 1 < short and (ends == 0 or (alone and ends == 1)):
                 b[run] = True
     return b
 
@@ -551,7 +553,7 @@ def build(roads, ground, index=None, rails=None, log=None, beside=None, steel=No
                 ze0, ze1 = (float(r.cross_z(np.array([k]), np.array([[side * r.hw]]))[0, 0]) - 0.015 for k in (i, i + 1))
                 _quad(mesh, "pave_asphalt", [(*e0, ze0), (*e1, ze1), (*f1, zj[b_] - 0.015), (*f0, zj[a_] - 0.015)], (0, 0, 1),
                       [(s[i] / 4, 0), (s[i + 1] / 4, 0), (s[i + 1] / 4, 0.4), (s[i] / 4, 0.4)])
-            blocked[side] = _no_stubs(blocked[side])
+            blocked[side] = _no_stubs(blocked[side], alone=not any(roads[k].bridge for k in r.linked))
         rank = R._key(roads, ri)
         own_bridges = [ri] + [k for k in r.linked if roads[k].bridge]
         low = {side: steel is not None and steel_edge(r, side, stone) for side in (-1.0, 1.0)}

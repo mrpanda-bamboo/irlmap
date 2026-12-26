@@ -101,3 +101,13 @@ def test_deep_drops_get_a_parapet():
     h = paved.parapet([0.8, 1.0, 5.0, 1.0, 5.0, 1.0, 0.9])
     assert h[0] == 0.15 and h[-1] == 0.15
     assert (h[1:6] > 0.8).all()                     # (no gap between two deep places)
+
+
+def test_a_bank_higher_than_its_wall_starts_at_the_wall_top():
+    tl = _tile(lambda x, y: np.where(x > 8.2, 5.0, 0.0))
+    face = [(np.array([8.4, 1.0]), np.array([8.4, 15.0]), np.array([-1.0, 0.0]), 0.0, 0.0, 1.5, 1.5)]
+    wallfoot.cut([tl], face, log=lambda *_: None)
+    for y in np.linspace(1.5, 14.5, 14):
+        assert _at(tl, 8.35, y) < 0.05
+        assert _at(tl, 8.47, y) < 2.6               # no gap between the top of the wall and the ground
+        assert _at(tl, 9.5, y) > 4.9

@@ -170,8 +170,9 @@ def level(mesh, seg, cw=None, edge=()) -> np.ndarray:
 
 
 def cut(tiles, feet, log=print, held=None) -> int:
-    """Cut the ground at walls. feet: [(a, b, n, za, zb)]: the wall's face from a to b (2D), n towards its low
-    side, za / zb the height the ground must stay under there. Triangles through the wall end in it on both
+    """Cut the ground at walls. feet: [(a, b, n, za, zb[, ta, tb])]: the wall's face from a to b (2D), n towards its
+    low side, za / zb the height the ground must stay under there, ta / tb the top of the wall: a bank that goes on
+    rising behind it starts at the top (between the two one looked into the hill through a row of slits). Triangles through the wall end in it on both
     sides: behind at their height, in front at the foot. held(xy) -> mask: ground that stays as it is, the hill closed
     over a tunnel mouth (a wall down at the street pulled spikes out of it). Returns the triangles cut."""
     by = {}
@@ -180,7 +181,7 @@ def cut(tiles, feet, log=print, held=None) -> int:
         lo, hi = np.floor((np.minimum(a, b) - 2) / TILE).astype(int), np.floor((np.maximum(a, b) + 2) / TILE).astype(int)
         for i in range(lo[0], hi[0] + 1):
             for j in range(lo[1], hi[1] + 1):
-                by.setdefault((i, j), []).append((a, b, np.asarray(f[2], float), float(f[3]), float(f[4])))
+                by.setdefault((i, j), []).append((a, b, np.asarray(f[2], float), float(f[3]), float(f[4]), *(f[5:7] if len(f) > 6 else (np.inf, np.inf))))
     total = 0
     for tl in tiles:
         mine = by.get((tl.i, tl.j))
@@ -198,7 +199,7 @@ def _cut_tile(tl, feet, held=None) -> int:
     V = np.column_stack([P, N, U])
     n0 = len(V)
     done = 0
-    for a, b, n, za, zb in feet:
+    for a, b, n, za, zb, ta, tb in feet:
         d = b - a
         L = float(np.hypot(*d))
         if L < 0.05:
@@ -235,6 +236,7 @@ def _cut_tile(tl, feet, held=None) -> int:
                         foot = za + (zb - za) * np.clip(s / L, 0, 1)
                         if v[2] > foot:
                             low[2], hit = foot, True
+                            v[2] = min(v[2], ta + (tb - ta) * np.clip(s / L, 0, 1) if np.isfinite(ta + tb) else np.inf)
                     polys[1.0].append(low)
                     polys[-1.0].append(v)
             if not hit:

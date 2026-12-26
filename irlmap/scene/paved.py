@@ -622,6 +622,96 @@ def _low_bank(T, steep):
     return out
 
 
+EASE_AREA = 90.0     # m2: up to this size a steep patch in a square is a hump, beyond it a drop with a wall
+EASE_WALL = 3.5      # m of height round a triangle (BANK_NEAR) that no slope can take up, in a hump ...
+EASE_TAIL = 2.5      # ... and in a drop (within EASE_WIDE m, or a long even slope seemed low): only its low ends
+EASE_WIDE = 3.2      # run out as a slope, the rest gets its wall
+EASE_RINGS = 16      # triangles around a patch that are smoothed with it
+EASE_GRADE = 0.62    # steeper than this afterwards: left out as before
+EASE_RIM = 1.5       # m an outer edge vertex may move up or down for it
+
+
+def _groups(tris):
+    """Number of the connected piece (over shared vertices) of every triangle."""
+    ids, t = np.unique(tris, return_inverse=True)
+    t = t.reshape(-1, 3)
+    lab = np.arange(len(ids))
+    while True:
+        low = lab[t].min(axis=1)
+        new = lab.copy()
+        for c in range(3):
+            np.minimum.at(new, t[:, c], low)
+        if (new == lab).all():
+            return lab[t[:, 0]]
+        lab = new
+
+
+def _relief(T, k, radius):
+    """Height of the steep surface (triangles k of T, (n, 3, 3)) within radius of each of them."""
+    P = T[k].reshape(-1, 3)
+    by = {}
+    for i, c in enumerate(map(tuple, np.floor(P[:, :2] / radius).astype(np.int64).tolist())):
+        by.setdefault(c, []).append(i)
+    out = np.zeros(len(k))
+    for n, i in enumerate(k):
+        c = T[i].mean(axis=0)
+        a, b = int(np.floor(c[0] / radius)), int(np.floor(c[1] / radius))
+        near = P[[j for u in (-1, 0, 1) for v in (-1, 0, 1) for j in by.get((a + u, b + v), ())]]
+        h = near[np.hypot(near[:, 0] - c[0], near[:, 1] - c[1]) < radius, 2]
+        out[n] = np.ptp(h) if len(h) else 0.0
+    return out
+
+
+def _ease(xy, z, tris, steep, fixed, rim):
+    """Small steep patches in the middle of a paved area were left out: rock stood in the square, with a torn
+    edge round it. The paving around such a patch is smoothed until the patch is a slope; the low ends of a real
+    drop run out the same way. What no slope can take up is left out as before (a wall belongs there).
+    Returns (heights, steep triangles)."""
+    k = np.flatnonzero(steep)
+    old = np.nan_to_num(z)
+    lab = np.unique(_groups(tris[k]), return_inverse=True)[1].ravel()
+    a, b, c = (xy[tris[k, i]] for i in range(3))
+    area = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])) / 2
+    small = np.bincount(lab, area)[lab] <= EASE_AREA
+    T = np.column_stack([xy, old])[tris]
+    wall = np.where(small, _relief(T, k, BANK_NEAR) > EASE_WALL, _relief(T, k, EASE_WIDE) > EASE_TAIL)
+    # (the rim of a high slope measures lower than its middle: no low end, it goes with the slope)
+    for _ in range(2):
+        at = np.zeros(len(xy), bool)
+        at[tris[k[wall & ~small]]] = True
+        wall |= ~small & at[tris[k]].any(axis=1)
+    if wall.all():
+        return z, steep
+    core = np.zeros(len(tris), bool)
+    core[k[wall]] = True
+    hot = np.zeros(len(xy), bool)
+    hot[tris[k[~wall]]] = True
+    for _ in range(EASE_RINGS):
+        hot[tris[hot[tris].any(axis=1) & ~core]] = True
+    mine = np.flatnonzero(hot[tris].any(axis=1) & ~core)
+    ids, T = np.unique(tris[mine], return_inverse=True)         # (only that part of the tile)
+    T = T.reshape(-1, 3)
+    p, h0, edge = xy[ids], old[ids], rim[ids]
+    free = hot[ids] & ~fixed[ids]
+    # (the two sides of a drop are not joined: each stays at its own height)
+    e = np.unique(np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1), axis=0)
+    i, j = np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([e[:, 1], e[:, 0]])
+    w = 1.0 / np.maximum(np.hypot(*(p[i] - p[j]).T), 0.2)
+    sw = np.bincount(i, w, minlength=len(ids))
+    h = h0.copy()
+    for _ in range(800):
+        m = np.bincount(i, w * h[j], minlength=len(ids)) / sw
+        m = np.where(edge, np.clip(m, h0 - EASE_RIM, h0 + EASE_RIM), m)
+        h = np.where(free, m, h)
+    q = np.column_stack([p, h])
+    n = np.cross(q[T[:, 1]] - q[T[:, 0]], q[T[:, 2]] - q[T[:, 0]])
+    z, steep = z.copy(), steep.copy()
+    keep = ~np.isnan(z[ids])
+    z[ids[keep]] = h[keep]
+    steep[mine] = np.hypot(n[:, 0], n[:, 1]) > EASE_GRADE * np.abs(n[:, 2])
+    return z, steep
+
+
 def _teeth(tris, keep, rounds=4):
     """Beside dropped triangles: those that lost two or three neighbours to the drop go too, so the new
     edge has no saw teeth and no single triangles stick out into the slope."""
@@ -750,6 +840,9 @@ def _poly_arrays(polys, ground, roads, index, uv_scale, smooth=False):
     steep = (st & (np.ptp(z[tris], axis=1) > LEDGE)) | zone
     if steep.any():
         steep &= ~_low_bank(np.column_stack([xy, np.nan_to_num(z)])[tris], st | zone)
+    if steep.any():
+        k = _edge_surface(roads, index, xy[:, 0], xy[:, 1], 2.0)[0]
+        z, steep = _ease(xy, z, tris, steep, fixed=on_border | (k < 1.0), rim=rim)
     tris = tris[_teeth(tris, ~steep)] if steep.any() else tris
     if steep.any() and len(tris):
         # (a survey polygon that runs over a quay wall onto the bank below left single triangles down
@@ -1353,7 +1446,7 @@ def _wall_run(out, seg, hs, roads, pairs, up, tiles=None, ground=None, crown=0.2
                          [(u0, 0), (u1, 0), (u1, crown / 2.5), (u0, crown / 2.5)])
             _body(out, a0, b0, a1, b1, ba, bb, za, zb, n, u0, u1, *caps(k))
             if feet is not None:
-                feet.append((a0, b0, -n, a[2] - 0.05, b[2] - 0.05))
+                feet.append((a0, b0, -n, a[2] - 0.05, b[2] - 0.05, float(za), float(zb)))
         else:
             foot = min(hs[k], hs[k + 1])
             wet = None

@@ -570,6 +570,29 @@ class PaveCap:
         return out
 
 
+HOLLOW_R = 3.0       # m: ground with paving this near in HOLLOW_DIRS of 8 directions is a gap in the paving
+HOLLOW_DIRS = 6
+
+
+def hollow_cap(pave, xy):
+    """Height that ground in a narrow gap of the paving may have: the highest paving around it (spikes of earth
+    stood up at the end of a retaining wall, between the square above and the one below). inf elsewhere."""
+    out = np.full(len(xy), np.inf)
+    k = np.flatnonzero(~np.isfinite(pave(xy)))
+    seen, top = np.zeros(len(k), int), np.full(len(k), -np.inf)
+    for t in np.arange(8) * np.pi / 4:
+        near = np.full(len(k), np.nan)
+        for r in np.arange(HOLLOW_R, 0.4, -0.5):                # (the nearest one is written last)
+            z = pave(xy[k] + r * np.array([np.cos(t), np.sin(t)]))
+            near = np.where(np.isfinite(z), z, near)
+        hit = np.isfinite(near)
+        seen += hit
+        top = np.where(hit, np.maximum(top, np.where(hit, near, 0.0)), top)
+    ok = seen >= HOLLOW_DIRS
+    out[k[ok]] = top[ok]
+    return out
+
+
 HIDE_MAX = 1.5       # m: paving at most this far above the ground hides it (not a deck over a street)
 _g = [(i, j) for i in range(8) for j in range(8 - i)]
 HIDE_AT = np.array([(i / 7, j / 7, 1 - (i + j) / 7) for i, j in _g])       # sample points on a triangle
@@ -1042,6 +1065,10 @@ def _clear_job(shared, item):
     n = clear_main_roads(roads, P, margin, gap)
     if pave is not None:
         zc = pave(P[:, :2])
+        over = P[:, 2] > zc
+        P[over, 2] = zc[over]
+        n += int(over.sum())
+        zc = hollow_cap(pave, P[:, :2])
         over = P[:, 2] > zc
         P[over, 2] = zc[over]
         n += int(over.sum())
