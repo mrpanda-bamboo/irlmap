@@ -30,6 +30,7 @@ CELL = 0.5          # mask resolution (m)
 N = int(TILE / CELL)
 MARGIN = 64         # mask cells around a tile (32 m) for morphology and connectivity
 LIFT = 0.04         # above the terrain
+TRACK_CLEAR = 2.3   # m around a track in ballast that is never paved (but where a road crosses it)
 HEAVY_CLEAR = 3.5   # m around a main-line / yard track where an AV railway area stays ground (ballast)
 BLEND = 2.0         # beyond a road edge the paving eases from the edge height to the ground over this
 NEAR_BUILDING = 40.0
@@ -338,6 +339,10 @@ def _tile_mask(shared, job):
     walls = _poly_raster(win, building_rings)
     k = int(WALL_BAND / CELL)
     paved |= _dilate(paved, k + 1) & _dilate(walls, k) & ~_erode(walls, k) & ~(green & ~_dilate(walls, 1))
+    # Tracks in ballast run on through whatever the survey calls a street there (it shows the bridge over a
+    # rail yard): only a road at their level crosses them.
+    if len(rails):
+        paved &= ~_line_raster(win, rails, TRACK_CLEAR) | _road_raster(win, roads, index, lambda r: not r.bridge, extra=1.0)
     for hull, middle in squares:           # (a town square: all of it but its gravel middle, squares.py)
         paved = (paved | (_poly_raster(win, [hull]) & ~houses)) & ~_poly_raster(win, [middle])
     # The carriageways of real streets stay their own surface; the paving runs 1 m under their
@@ -531,7 +536,10 @@ def drop_cliffs(mesh, want=None) -> int:
         tri = np.asarray(part.indices, int).reshape(-1, 3)
         a = np.asarray(part.positions, float)[tri]
         n = np.cross(a[:, 1] - a[:, 0], a[:, 2] - a[:, 0])
-        bad = (np.ptp(a[..., 2], axis=1) > CLIFF_H) & (np.hypot(n[:, 0], n[:, 1]) > CLIFF * np.abs(n[:, 2]))
+        steep = np.hypot(n[:, 0], n[:, 1]) > CLIFF * np.abs(n[:, 2])
+        bad = (np.ptp(a[..., 2], axis=1) > CLIFF_H) & steep
+        if want is None and bad.any():
+            bad &= ~_low_bank(a, steep)
         if bad.any():
             gone += int(bad.sum())
             part.indices[:] = [tuple(int(v) for v in t) for t in tri[~bad]] if isinstance(part.indices[0], (tuple, list)) \
@@ -551,7 +559,10 @@ def drop_lowered(mesh, before) -> int:
         moved = np.abs(P[:, 2] - Q[:, 2]) > 0.3
         a = P[tri]
         n = np.cross(a[:, 1] - a[:, 0], a[:, 2] - a[:, 0])
-        bad = moved[tri].any(axis=1) & (np.abs(n[:, 2]) < np.linalg.norm(n, axis=1) / np.sqrt(1 + STEEP * STEEP))
+        steep = np.abs(n[:, 2]) < np.linalg.norm(n, axis=1) / np.sqrt(1 + STEEP * STEEP)
+        bad = moved[tri].any(axis=1) & steep
+        if bad.any():
+            bad &= ~_low_bank(a, steep)
         if bad.any():
             gone += int(bad.sum())
             part.indices[:] = [tuple(int(v) for v in t) for t in tri[~bad]] if isinstance(part.indices[0], (tuple, list)) \
@@ -584,6 +595,31 @@ def _scraps(p, tris, on_border):
     keeps = np.zeros(n, bool)
     np.logical_or.at(keeps, lab, on_border[tris].any(axis=1))
     return (total[lab] < SCRAP) & ~keeps[lab]
+
+
+BANK_MAX = 1.1       # m: a step this low in the middle of the paving stays as a bank; from there on a wall takes over
+BANK_NEAR = 1.6      # m round a triangle that its height is measured over
+
+
+def _low_bank(T, steep):
+    """Which of the steep triangles T (n, 3, 3) belong to a low step (beside the mouth of a ramp): cutting them out
+    left a torn edge there, as no wall is built for a step that low."""
+    out = np.zeros(len(T), bool)
+    k = np.flatnonzero(steep)
+    if not len(k):
+        return out
+    P = T[k].reshape(-1, 3)
+    cell = np.floor(P[:, :2] / BANK_NEAR).astype(np.int64)
+    by = {}
+    for i, c in enumerate(map(tuple, cell.tolist())):
+        by.setdefault(c, []).append(i)
+    for i in k:
+        c = T[i].mean(axis=0)
+        a, b = int(np.floor(c[0] / BANK_NEAR)), int(np.floor(c[1] / BANK_NEAR))
+        near = P[[j for u in (-1, 0, 1) for v in (-1, 0, 1) for j in by.get((a + u, b + v), ())]]
+        z = near[np.hypot(near[:, 0] - c[0], near[:, 1] - c[1]) < BANK_NEAR, 2]
+        out[i] = len(z) > 0 and np.ptp(z) <= BANK_MAX
+    return out
 
 
 def _teeth(tris, keep, rounds=4):
@@ -712,6 +748,8 @@ def _poly_arrays(polys, ground, roads, index, uv_scale, smooth=False):
     # (on a slope that is steep all over everything goes: single kept triangles made a checkerboard)
     zone = (share[tris] >= 0.5).all(axis=1)
     steep = (st & (np.ptp(z[tris], axis=1) > LEDGE)) | zone
+    if steep.any():
+        steep &= ~_low_bank(np.column_stack([xy, np.nan_to_num(z)])[tris], st | zone)
     tris = tris[_teeth(tris, ~steep)] if steep.any() else tris
     if steep.any() and len(tris):
         # (a survey polygon that runs over a quay wall onto the bank below left single triangles down
@@ -867,7 +905,7 @@ DROP_REACH = (2.5, 3.5)         # m outwards where the foot of a drop below a pa
 DROP_CLEAR = 2.4                # m outside such an edge where the terrain is lowered to that foot
 
 
-def edge_walls(mesh: Mesh, tiles, roads, index, log=print, solids=None, water=None) -> Mesh:
+def edge_walls(mesh: Mesh, tiles, roads, index, log=print, solids=None, water=None, feet=None) -> Mesh:
     """Walls along paving edges where the ground beside them is clearly higher (retaining wall, its top
     just above that ground) or clearly lower (the paving stands on a wall, terrain at its foot lowered;
     Escher-Wyss-Platz: the square 4 m above the land beside it). Without them the terrain grid ran in a
@@ -878,7 +916,7 @@ def edge_walls(mesh: Mesh, tiles, roads, index, log=print, solids=None, water=No
     them already stands along the edge (round B, Bern Bundesterrasse: our drop wall ran in and out of the
     surveyed terrace wall, a zig-zag band on its face, and the terrain dug out to the foot of the slope
     below left spikes)."""
-    from . import validate
+    from . import validate, wallfoot
     _, ground = validate._tile_sampler(tiles)
     out = Mesh()
     moves = {}      # paving edge vertex (5 cm key) -> its place on the straight wall line
@@ -951,7 +989,9 @@ def edge_walls(mesh: Mesh, tiles, roads, index, log=print, solids=None, water=No
                 idx = [a + int(np.argmin(np.hypot(*(S[a:b + 1, :2] - s[:2]).T))) for s in seg]
                 if len(seg) >= 2 and np.sum(np.hypot(*np.diff(seg[:, :2], axis=0).T)) >= 3.0:
                     seg, hs = _line_tops(S, hgt, kind == k, seg, idx, k)
+                    own = set()
                     for v in range(a, b + 1):
+                        own.add(tuple(np.round(P[v, :2] * 20).astype(np.int64).tolist()))
                         q = _onto(seg[:, :2], P[v, :2])
                         if np.hypot(*(q - P[v, :2])) < SNAP_MAX:
                             moves[tuple(np.round(P[v, :2] * 20).astype(np.int64))] = q
@@ -960,11 +1000,11 @@ def edge_walls(mesh: Mesh, tiles, roads, index, log=print, solids=None, water=No
                     else:
                         seg = seg.copy()
                         seg[:, 2] = _smooth_top(seg[:, 2])   # (the coping follows the paving, smoothed)
-                    store.append((seg, hs))
+                    store.append((seg, hs, own))
     # drop walls stand on the edge; up walls too. Roads: no wall across a carriageway
     built = 0.0
     if walls_up or drops:
-        allpts = np.concatenate([s[:, :2] for s, _ in walls_up + drops])
+        allpts = np.concatenate([s[:, :2] for s, _, _ in walls_up + drops])
         lo, hi = allpts.min(axis=0) - 2, allpts.max(axis=0) + 2
         pairs = list(index.near(lo[0], lo[1], hi[0], hi[1]))
     cw = validate.Carriageways(roads, inset=0.0) if (walls_up or drops) else None
@@ -978,13 +1018,18 @@ def edge_walls(mesh: Mesh, tiles, roads, index, log=print, solids=None, water=No
         walls_up = [q for q in walls_up if town(q[0])]
         drops = [q for q in drops if town(q[0])]
     skipped = 0.0
-    for seg, hs in walls_up:
+    pav = wallfoot.Paving(mesh)
+    for seg, hs, own in walls_up:
         for sub, hsub in _off_roads(seg, hs, cw, up=True, solids=solids):
-            built += _wall_run(out, sub, hsub, roads, pairs, up=True)
+            sub = wallfoot.level(pav, sub, cw, edge=own)
+            built += _wall_run(out, sub, hsub, roads, pairs, up=True, feet=feet)
         skipped += _run_len(seg)
-    for seg, hs in drops:
+    pav.ease(cw)
+    pav.write()
+    for seg, hs, _ in drops:
         for sub, hsub in _off_roads(seg, hs, cw, up=False, solids=solids):
-            built += _wall_run(out, sub, hsub, roads, pairs, up=False, tiles=tiles, ground=ground, water=water)
+            built += _wall_run(out, sub, hsub, roads, pairs, up=False, tiles=tiles, ground=ground, water=water,
+                               feet=feet)
         skipped += _run_len(seg)
     # the paving ends on the wall line instead of sticking out through the wall in 1 m lattice teeth
     for mat, part in mesh.parts.items():
@@ -1240,7 +1285,33 @@ def _off_roads(seg, hs, cw, up, step=0.5, solids=None):
     return out
 
 
-def _wall_run(out, seg, hs, roads, pairs, up, tiles=None, ground=None, crown=0.25, water=None) -> float:
+def _body(out, a0, b0, a1, b1, ba, bb, za, zb, n, u0, u1, cap_a, cap_b):
+    """Back and ends of a wall (a0 -> b0 its front, a1 -> b1 its back, n from front to back): a solid body, no
+    sheet of paper (user feedback)."""
+    m = "irl_concrete"
+    out.add_quad(m, [(*b1, bb), (*a1, ba), (*a1, za), (*b1, zb)], (n[0], n[1], 0.0),
+                 [(u1, bb / 2.5), (u0, ba / 2.5), (u0, za / 2.5), (u1, zb / 2.5)])
+    t = (b0 - a0) / max(float(np.hypot(*(b0 - a0))), 1e-9)
+    w = float(np.hypot(*(a1 - a0))) / 2.5
+    for on, p, q, lo, hi, sg in ((cap_a, a0, a1, ba, za, -1.0), (cap_b, b0, b1, bb, zb, 1.0)):
+        if on:
+            out.add_quad(m, [(*p, lo), (*q, lo), (*q, hi), (*p, hi)], (t[0] * sg, t[1] * sg, 0.0),
+                         [(0, lo / 2.5), (w, lo / 2.5), (w, hi / 2.5), (0, hi / 2.5)])
+
+
+PARAPET = ((1.6, 2.2), (0.15, 0.85))    # height of a drop wall above the paving for the depth of the drop (m)
+
+
+def parapet(depth) -> np.ndarray:
+    """Height of a drop wall above the paving at its points: a kerb at a small step, a parapet a car cannot
+    climb where it is deep; a shallow place between two deep ones gets no dip."""
+    h = np.interp(np.nan_to_num(np.asarray(depth, float)), *PARAPET)
+    return np.pad(h, 1, mode="edge")[np.arange(len(h))[:, None] + np.arange(3)].max(axis=1) if len(h) else h
+
+
+def _wall_run(out, seg, hs, roads, pairs, up, tiles=None, ground=None, crown=0.25, water=None,
+              feet=None) -> float:
+    """feet: list that takes the faces for wallfoot.cut."""
     built = 0.0
     mids = (seg[1:, :2] + seg[:-1, :2]) / 2
     d = np.diff(seg[:, :2], axis=0)
@@ -1249,7 +1320,18 @@ def _wall_run(out, seg, hs, roads, pairs, up, tiles=None, ground=None, crown=0.2
     probe = mids + nrm * (0.8 if up else -0.8)
     on_road = R.within_carriageway(roads, pairs, probe, 0.3) if pairs else np.zeros(len(mids), bool)
     by_tile = {(tl.i, tl.j): tl for tl in tiles} if tiles else {}
+    there = ~on_road & (ln >= 0.05)
+    # the wall's back follows its bends (mitred, at most twice its depth)
+    back = np.vstack([nrm[:1], nrm[:-1] + nrm[1:], nrm[-1:]]) if len(nrm) else np.zeros((0, 2))
+    back /= np.maximum(np.hypot(*back.T), 1e-6)[:, None]
+    lean = (back * np.vstack([nrm, nrm[-1:]])).sum(axis=1) if len(nrm) else np.zeros(0)
+    back /= np.clip(lean, 0.5, 1.0)[:, None]
+
+    def caps(k):
+        """Is the wall open at its start, at its end?"""
+        return k == 0 or not there[k - 1], k == len(there) - 1 or not there[k + 1]
     s0 = 0.0
+    over = parapet(seg[:, 2] - np.asarray(hs, float)) if not up else None
     for k in range(len(seg) - 1):
         if ln[k] < 0.05:
             continue
@@ -1266,12 +1348,12 @@ def _wall_run(out, seg, hs, roads, pairs, up, tiles=None, ground=None, crown=0.2
             a0, b0 = a[:2] + o, b[:2] + o
             out.add_quad("irl_concrete", [(*a0, ba), (*b0, bb), (*b0, zb), (*a0, za)], (-n[0], -n[1], 0.0),
                          [(u0, ba / 2.5), (u1, bb / 2.5), (u1, zb / 2.5), (u0, za / 2.5)])
-            a1, b1 = a0 + n * crown, b0 + n * crown
+            a1, b1 = a0 + back[k] * crown, b0 + back[k + 1] * crown
             out.add_quad("irl_concrete", [(*a0, za), (*b0, zb), (*b1, zb), (*a1, za)], (0.0, 0.0, 1.0),
                          [(u0, 0), (u1, 0), (u1, crown / 2.5), (u0, crown / 2.5)])
-            if crown > 0.5:        # (its back edge, where the ground behind lies a little lower)
-                out.add_quad("irl_concrete", [(*b1, zb - 0.6), (*a1, za - 0.6), (*a1, za), (*b1, zb)], (n[0], n[1], 0.0),
-                             [(u1, 0), (u0, 0), (u0, 0.24), (u1, 0.24)])
+            _body(out, a0, b0, a1, b1, ba, bb, za, zb, n, u0, u1, *caps(k))
+            if feet is not None:
+                feet.append((a0, b0, -n, a[2] - 0.05, b[2] - 0.05))
         else:
             foot = min(hs[k], hs[k + 1])
             wet = None
@@ -1286,12 +1368,15 @@ def _wall_run(out, seg, hs, roads, pairs, up, tiles=None, ground=None, crown=0.2
                           clear=far + 0.4 if wet is not None else DROP_CLEAR)
             o = n * 0.02
             a0, b0 = a[:2] + o, b[:2] + o
-            za, zb = a[2] + 0.15, b[2] + 0.15
+            za, zb = a[2] + float(over[k]), b[2] + float(over[k + 1])
             out.add_quad("irl_concrete", [(*b0, foot - 0.3), (*a0, foot - 0.3), (*a0, za), (*b0, zb)], (n[0], n[1], 0.0),
                          [(u1, (foot - 0.3) / 2.5), (u0, (foot - 0.3) / 2.5), (u0, za / 2.5), (u1, zb / 2.5)])
-            a1, b1 = a0 - n * 0.25, b0 - n * 0.25
-            out.add_quad("irl_concrete", [(*a1, za - 0.2), (*b1, zb - 0.2), (*b1, zb), (*a1, za)], (-n[0], -n[1], 0.0),
-                         [(u0, 0), (u1, 0), (u1, 0.08), (u0, 0.08)])
+            a1, b1 = a0 - back[k] * 0.25, b0 - back[k + 1] * 0.25
+            _body(out, a0, b0, a1, b1, foot - 0.3, foot - 0.3, za, zb, -n, u0, u1, *caps(k))
+            if feet is not None:
+                g = [ground(*(p + n * 0.6)) if ground is not None else None for p in (a[:2], b[:2])]
+                feet.append((a0, b0, n, *(min(z[2] - 0.05, foot if h is None or wet is not None else max(foot, h))
+                                          for z, h in zip((a, b), g))))
             out.add_quad("irl_concrete", [(*a1, za), (*b1, zb), (*b0, zb), (*a0, za)], (0.0, 0.0, 1.0),
                          [(u0, 0), (u1, 0), (u1, 0.1), (u0, 0.1)])
         built += ln[k]
@@ -1357,7 +1442,7 @@ CUT_NEAR_PORTAL = 60.0    # m from a tunnel portal: cut walls also outside built
 CUT_MIN = 4.0             # m: shorter runs get no wall
 
 
-def cut_walls(tiles, roads, index, log=print, solids=None) -> Mesh:
+def cut_walls(tiles, roads, index, log=print, solids=None, feet=None) -> Mesh:
     """Concrete retaining walls where a road runs in a cut (in towns and at tunnel approaches): the
     terrain grid made a torn sawtooth "rock" face between the flattened road strip and the ground
     beside it (Zürich, Hardturm tunnel). The wall stands where the rise begins, its top just above the
@@ -1426,7 +1511,7 @@ def cut_walls(tiles, roads, index, log=print, solids=None) -> Mesh:
     for seg, hs, reach in runs:
         _clear_cut(by_tile, seg, reach)
         for sub, hsub in _off_roads(seg, hs, cw, up=True, solids=solids):
-            built += _wall_run(out, sub, hsub, roads, pairs, up=True, crown=CROWN)
+            built += _wall_run(out, sub, hsub, roads, pairs, up=True, crown=CROWN, feet=feet)
     if built:
         log(f"Roads: {built / 1000:.2f} km retaining walls along cuts")
     return out

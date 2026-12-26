@@ -195,7 +195,7 @@ def _tile_sampler(tiles):
     grids = {}
     for t in tiles:
         n = int(round(TILE / t.res)) + 1
-        grids[(t.i, t.j)] = (t, t.positions[:, 2].reshape(n, n))
+        grids[(t.i, t.j)] = (t, t.positions[:n * n, 2].reshape(n, n))      # (then: tunnels.hill_caps' points)
     return grids, GroundSampler(grids)
 
 

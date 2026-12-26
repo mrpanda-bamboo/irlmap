@@ -407,6 +407,11 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
 
     dem, dsm, data, av0, roads, index, rings, report = road_stage(region, route_ways, log, prog)
     validate.check_clearance(roads, report)
+    from .scene import tracks as tracks_mod
+    if av0 is not None:
+        over = validate.Carriageways(roads, [k for k, r in enumerate(roads) if r.bridge and not r.tunnel and r.z is not None])
+        data.ways = tracks_mod.classify(data.ways, av0.polys, log=log, over=(
+            lambda p: over.hits(p, np.full(len(p), -1e6), np.full(len(p), 1e6))) if over else None)
     hf = terrain_mod.HeightField(dem, roads, index)
     road_tiles = terrain_mod.road_tiles(region, index)
 
@@ -428,6 +433,8 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     log(f"Terrain grid: {len(fine)} tiles at 1 m, {len(region.tiles) - len(fine)} at 2 m")
     tiles = terrain_mod.build_tiles(region, hf, fine,
                                     progress=lambda d, t: prog("terrain", d / t, f"Terrain {d}/{t}"))
+    from .scene import passages
+    passages.mark(data.areas, roads, log)
     tunnels_mod.raise_terrain(tiles, roads)   # (the hill stays over the tubes, before the road clearing)
     prog("terrain", 1.0, "Checking the ground under the roads")
     validate.check_ground(tiles, roads, index, report)
@@ -454,10 +461,16 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     report.cleared += validate.clear_tiles(tiles, roads, margin=0.4, gap=0.05,
                                            pave=validate.PaveCap(paved.mesh, gap=0.04), every=True)
     solids = paved_mod.solid_lines(data.areas)      # (no wall of ours along a house or a surveyed wall)
-    edge_walls = paved_mod.edge_walls(paved.mesh, tiles, roads, index, log, solids=solids,
+    feet = []
+    from .scene import ramps
+    edge_walls = paved_mod.edge_walls(paved.mesh, tiles, roads, index, log, solids=solids, feet=feet,
                                       water=water if water.ok else None)   # (lowers terrain at drops)
-    edge_walls.extend(paved_mod.cut_walls(tiles, roads, index, log, solids=solids))          # (lowers terrain in cuts)
+    edge_walls.extend(paved_mod.cut_walls(tiles, roads, index, log, solids=solids, feet=feet))          # (lowers terrain in cuts)
+    # (the paving went down at the foot of walls: the ground under it once more)
+    report.cleared += validate.clear_tiles(tiles, roads, margin=0.4, gap=0.05,
+                                           pave=validate.PaveCap(paved.mesh, gap=0.04), every=True)
     tunnels_mod.portal_wings(tiles, roads, log)                                # (structures() builds them)
+    passages.clear_ground(tiles, roads)
     validate.lod_tiles(tiles, roads, pave=validate.PaveCap(paved.mesh, gap=0.15))
     prog("terrain", 1.0, "Distant land")
     far = farland.build(region, ground_at, log, gate=prog.control.check)
@@ -469,11 +482,11 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     if av is not None:
         railways_mod.yard_ground(ortho, av.polys.get("Bahn", []), railways_mod.heavy_lines(data.ways), log)
     rail_bridges = Mesh()     # (viaducts stand over roads: not cleared under them like the rest)
-    roadside.extend(railways_mod.build(data.ways, roads, index, ground_at, log,
-                                       pave=validate.PaveCap(paved.mesh, gap=0.0), deck=dsm.sample,
-                                       viaducts=rail_bridges))
+    pave_drawn = signage_mod.DrawnSurface(None, None, meshes=[paved.mesh])
+    net = tracks_mod.Network(data.ways, ground_at, tracks_mod.Surfaces(signage_mod._drawn(roads, index), pave_drawn), dsm.sample)
+    roadside.extend(railways_mod.build(data.ways, roads, index, ground_at, log, pave=pave_drawn, viaducts=rail_bridges, net=net))
     from .scene import tram as tram_mod
-    tram_rails, tram_slabs, tram_tops = tram_mod.build(data.ways, roads, index, ground_at, paved.mesh, deck=dsm.sample, log=log)
+    tram_rails, tram_slabs, tram_tops = tram_mod.build(data.ways, roads, index, ground_at, paved.mesh, log=log, net=net)
     roadside.extend(tram_rails)
     rail_bridges.extend(tram_slabs)
     pumps = []
@@ -483,7 +496,8 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
                if getattr(a, "b3d", None) is not None for r in a.b3d.roofs
                if len(r) >= 3 and np.ptp(np.asarray(r)[:, 2]) < 0.3]
     roadside.extend(barriers_mod.build(data.ways, data.nodes, roads, index, ground_at, log, areas=data.areas,
-                                       pumps=pumps, houses=houses, roofs3d=roofs3d))
+                                       pumps=pumps, houses=houses, roofs3d=roofs3d,
+                                       built_walls=ramps.triangles(edge_walls)))
     report.cleared += validate.clear_mesh(roadside, roads, margin=-0.05, gap=0.02,
                                           skip=("rs_island", "rs_paint", "rl_steel", "rl_head", "rl_tram", "bw_wall", "bw_hedge",
                                                 "bw_fence", "bw_glass", "bw_hydrant"))
@@ -492,7 +506,7 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
         log(f"Roadside: {n_up} footway and kerb triangles standing upright between two levels left out")
     roadside.extend(rail_bridges)
     # the last lips and hand-wide gaps between the drivable surfaces: asphalt wedges (before the paint)
-    from .scene import pockets as pockets_mod, ramps
+    from .scene import pockets as pockets_mod
     drawn = signage_mod._drawn(roads, index)          # (the ribbons as they are written)
     tunnels_mod.clear_tubes(list(paved.mesh.parts.values()), roads, log, what="paving")
     built = ramps.surface(drawn.meshes)
@@ -528,6 +542,7 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
 
     prog("objects", 0.1, "Buildings")
     chunks, footprints = buildings_mod.build_all(data.areas, dem, dsm, region, roads, index, log=log)
+    lining, walkways = passages.build(chunks, roads, log)      # (streets through a house)
     # (every carriageway: house steps and shutters stood up to 2 m into village lanes)
     every = validate.drivable(roads)
     cut = sum(validate.cut_mesh(mesh, roads, margin=0.2, offset=off, prefix="irl_d_", which=every)
@@ -577,7 +592,14 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
         guardrails.EDGE_BEAM if bridges_mod.steel_edge(roads[bi], side) else
         None if (getattr(roads[bi], "walks", None) or {}).get(side) else roads_mod.PARAPET[1]))
     log(f"Bridges: {n_wings} wing walls carry the road edges from the abutments to the banks")
-    bridges.extend(tunnels_mod.structures(roads, ground_at, log))
+    from .scene import deckgaps
+    ramps.add(paved.mesh, ramps.triangles(bridges, lambda n: n == "pave_asphalt"))       # (joints between two decks)
+    bridges.parts.pop("pave_asphalt", None)
+    ramps.add(paved.mesh, deckgaps.close(
+        roads, ramps.surface(drawn.meshes, [paved.mesh]),
+        np.concatenate(ground_t + [kit]),
+        [p for m in (bridges, roadside) for mat, p in m.parts.items() if mat in ("irl_concrete", "rs_rail", "rs_metal")], log))
+    bridges.extend(tunnels_mod.structures(roads, ground_at, log, pave=tunnels_mod.paving_over(ramps.triangles(paved.mesh))))
     # Hard rule on the collision meshes as built: no house, wall, rail, portal or pier in a carriageway
     # (bridges and tunnels at their own level); what is left is cut out and counted in the report.
     validate.walls_in_roads([(roadside, (0.0, 0.0), "roadside"), (bridges, (0.0, 0.0), "bridges")]
@@ -589,6 +611,8 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
                               for m, off in chunks.values()], log)
     roadside.extend(closures)
     roadside.extend(tunnels_mod.floors(roads))
+    roadside.extend(walkways)
+    bridges.extend(lining)
     # level walls stand ON the line where two roads at different levels were cut (Road.cut), inside
     # both nominal carriageways: added after the wall rule, which measures the uncut widths
     bridges.extend(roads_mod.level_walls(roads))
@@ -602,7 +626,14 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
         if n_wet:
             log(f"Water: {n_wet} triangles standing over the level of a street left out")
     tunnels_mod.clear_tubes(tiles, roads, log)
-    roadside.extend(tunnels_mod.mouth_floors(tiles, roads))
+    hill, caps = tunnels_mod.hill_caps(tiles, roads, log)
+    bridges.extend(hill)
+    if caps:
+        scene.trees = trees_mod.settle(trees_mod.drop(
+            trees, tunnels_mod.in_caps(caps, trees.pos[:, :2], 3.0), "on the edge of a portal", log), tiles, log)
+    roadside.extend(tunnels_mod.mouth_floors(tiles, roads, caps))
+    from .scene import wallfoot
+    wallfoot.cut(tiles, feet, log, held=lambda xy: tunnels_mod.on_caps(caps, xy))
     gone, total = validate.hide_covered(tiles, paved.mesh)
     log(f"Terrain: {gone} of {total} triangles lie under paving and are left out ({100 * gone / max(total, 1):.0f} %)")
     # ideal line on the road meshes as they are written (signage keeps them: the same ribbons)
@@ -658,11 +689,17 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     if n_low:
         log(f"Buildings: {n_low} detail triangles low over a driven line dropped")
     from .scene import solid
-    scene.skirts = solid.skirts(paved.mesh, [
-        ramps.surface(drawn.meshes), ramps.triangles(roadside), ramps.triangles(bridges),
-        *(np.asarray(t.positions, float)[np.asarray(t.indices if getattr(t, "shown", None) is None else t.shown, int).reshape(-1, 3)]
-          for t in tiles if len(t.indices))], log)
+    around = [ramps.surface(drawn.meshes), ramps.triangles(roadside), ramps.triangles(bridges),
+              *(np.asarray(t.positions, float)[np.asarray(t.indices if getattr(t, "shown", None) is None else t.shown, int).reshape(-1, 3)]
+                for t in tiles if len(t.indices))]
+    scene.skirts = solid.skirts(paved.mesh, around, log, decks=np.concatenate(
+        [ramps.triangles(bridges, lambda n: not n.startswith("irl_tunnel")), ramps.triangles(rail_bridges)]))
     tunnels_mod.clear_tubes(list(scene.skirts.parts.values()), roads, log, what="apron")
+    from .scene import plugs
+    whole = around + [ramps.triangles(m) for m in (paved.mesh, rail_bridges, signs) if m is not None] \
+        + [ramps.triangles(m) + [*off, 0.0] for m, off in chunks.values()]
+    plugs.close(scene.skirts, np.concatenate([t for t in whole if len(t)]),
+                np.concatenate([around[0], ramps.triangles(paved.mesh)]), log)
     return scene
 
 

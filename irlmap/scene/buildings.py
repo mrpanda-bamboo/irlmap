@@ -13,6 +13,7 @@ from .. import parallel
 from .. import textures as tex
 from ..geo import TILE
 from ..mesh import Mesh, clean_ring, face_normal, min_area_rect, signed_area, triangulate
+from . import closed
 from . import roads as roads_mod
 
 FLOOR_H = 3.0
@@ -39,7 +40,7 @@ PLINTH_H = 0.45      # stone base up to just above the ground floor level
 WIN = {               # window variant -> (width, height, sill above floor)
     0: (1.10, 1.40, 0.95), 1: (1.10, 1.45, 0.90), 2: (1.50, 1.55, 0.80), 3: (1.00, 2.20, 0.05)}
 CORNER = 1.0          # clear wall between a corner and the nearest window (or shutter)
-PANEL_OFF = 0.05      # windows and doors this far in front of the wall (3.5 cm flickered on uneven walls)
+PANEL_OFF = 0.07      # windows and doors this far in front of the wall (3.5 cm flickered on uneven walls)
 PLANE_SPREAD = 0.12   # 3D facade pieces further apart than this across the wall get no openings
 EAVE_GAP = 0.40       # clear wall between a window head and the eave
 
@@ -92,8 +93,8 @@ def _wall_material(kind, oid):
 def _add_facing(mesh, mat, pts, want, uv):
     """Add a planar polygon (3 or 4 points) oriented so its normal points along `want`."""
     n = face_normal(pts[0], pts[1], pts[2])
-    if np.dot(n, want) < 0:
-        pts, uv, n = pts[::-1], uv[::-1], -n
+    if np.dot(n, want) < 0:            # (from the same corner: both sides of a sheet split along one diagonal)
+        pts, uv, n = [pts[0], *pts[:0:-1]], [uv[0], *uv[:0:-1]], -n
     if len(pts) == 3:
         mesh.add_tri(mat, pts, n, uv)
     else:
@@ -212,11 +213,11 @@ def _window(mesh, a, t, n, x, z, variant, shutter, w=None, h=None):
         N, U, T = np.array([n[0], n[1], 0.0]), np.array([0.0, 0.0, 1.0]), np.array([t[0], t[1], 0.0])
         c = np.array([*(a + t * x), z + h])
         e = T * (w / 2 + 0.07)
-        _bar(mesh, "irl_d_stone", c - e, c + e, [(0 * N, -U), (N * 0.06, N - U), (N * 0.06 + U * 0.10, N + 0.5 * U)])
+        _bar(mesh, "irl_d_stone", c - e, c + e, [(0 * N, -U), (N * 0.10, N - U), (N * 0.10 + U * 0.10, N + 0.5 * U)])
         for side in (-1, 1):
             foot = np.array([*(a + t * (x + side * w / 2)), z])
             _bar(mesh, "irl_d_stone", foot, foot + U * h,
-                 [(N * 0.06, N), (N * 0.06 + T * side * 0.07, N + T * side), (T * side * 0.07, T * side)])
+                 [(N * 0.10, N), (N * 0.10 + T * side * 0.07, N + T * side), (T * side * 0.07, T * side)])
     if shutter is not None and variant in (0, 1):
         uv = _atlas_uv(shutter, len(tex.SHUTTERS))
         for side in (-1, 1):
@@ -338,6 +339,23 @@ def _details(m, outline, zfloor, ze, style, industrial, kind, area, origin, road
     for i, (p, q) in enumerate(walls):
         _facade(m, p, q, zfloor, zes[i], style, door_x=lens[i] / 2 if i == front else None,
                 balconies=i in long_sides and i != front, industrial=industrial)
+
+
+PARAPET_W = 0.22     # m
+
+
+def _parapet(mesh, ring, z0, z1, zfloor):
+    """Inner face and coping of the parapet round a flat roof. (Both faces used to stand in one plane, a wall of paper
+    whose two sides flickered through each other.)"""
+    d = np.roll(ring, -1, axis=0) - ring
+    n = np.column_stack([-d[:, 1], d[:, 0]]) / np.maximum(np.hypot(*d.T), 1e-9)[:, None]      # inwards (ring is ccw)
+    m = n + np.roll(n, 1, axis=0)
+    m /= np.maximum((m * n).sum(axis=1), 0.35)[:, None]
+    inner = ring + m * PARAPET_W
+    _walls(mesh, "irl_plinth", inner[::-1], z0, z1, zfloor, plinth=False)
+    for a, b, c, e in zip(ring, np.roll(ring, -1, axis=0), np.roll(inner, -1, axis=0), inner):
+        q = [(*a, z1), (*b, z1), (*c, z1), (*e, z1)]
+        _add_facing(mesh, "irl_plinth", q, (0, 0, 1), [(x / 2.5, y / 2.5) for x, y, _ in q])
 
 
 def _gable_house(mesh, wall, c, u, v, hu, hv, z0, ze, zfloor, ridge=None, roof="irl_roof_tile_0",
@@ -476,6 +494,15 @@ def _attached_roofs(roofs, walls, snap=0.25):
     pieces) to a wall. Loose roof slabs of the survey floated over the house, seen only from above."""
     if not walls or len(roofs) < 2:
         return roofs
+    on = _joined(roofs, walls, snap)
+    if not any(on):        # (a roof-only object such as a canopy: keep it whole)
+        return roofs
+    # (a piece whose corners only do not meet the others' is part of the roof: 149 houses of a test town had holes)
+    return closed.roofs(roofs, on)
+
+
+def _joined(roofs, walls, snap=0.25):
+    """Per roof piece: does it meet a wall, or another piece that does?"""
     key = lambda p: (int(round(p[0] / snap)), int(round(p[1] / snap)), int(round(p[2] / snap)))   # noqa: E731
     wall_keys = {key(p) for w in walls for p in w}
     keys = [{key(p) for p in r} for r in roofs]
@@ -486,12 +513,51 @@ def _attached_roofs(roofs, walls, snap=0.25):
         for i, k in enumerate(keys):
             if not on[i] and any(on[j] and k & keys[j] for j in range(len(keys))):
                 on[i] = changed = True
-    if not any(on):        # (a roof-only object such as a canopy: keep it whole)
-        return roofs
-    return [r for r, o in zip(roofs, on) if o]
+    return on
 
 
-def _from_3d(mesh, b, off, zfloor, wall, roof, kind3d):
+APART = 1.5        # m from every wall: a roof piece out there does not belong on the house's walls
+
+
+def _apart(roofs, walls):
+    """Splits off the roof pieces standing free beside the house (platform roofs and porches filed under it):
+    (pieces of the house, free pieces). They hung in the air as thin plates."""
+    if not walls or len(roofs) < 2:
+        return roofs, []
+    on = _joined(roofs, walls)
+    if not any(on):
+        return roofs, []
+    W = np.concatenate([w[:, :2] for w in walls])
+    mine, free = [], []
+    for r, j in zip(roofs, on):
+        far = not j and np.median(np.hypot(W[:, None, 0] - r[None, :, 0], W[:, None, 1] - r[None, :, 1]).min(axis=0)) > APART
+        if far:                # (a dormer or a flat top in the middle of a big roof is far from the walls too)
+            T = closed.tris([q for q, k in zip(roofs, on) if k])
+            c = np.vstack([r[:, :2].mean(axis=0), r[:, :2] * 0.9 + r[:, :2].mean(axis=0) * 0.1])
+            far = np.isfinite(closed._over(T, c)).any(axis=1).mean() < 0.3 if len(T) else True
+        (free if far else mine).append(r)
+    return mine, free
+
+
+def _not_cellars(b3, cellars):
+    """The surveyed building without its free roof pieces over an underground building (a car park's lid, on
+    which there is ground): they hovered over the street beside it."""
+    walls, roofs = [np.asarray(w) for w in b3.walls if len(w) >= 3], [np.asarray(r) for r in b3.roofs if len(r) >= 3]
+    _, free = _apart(roofs, walls)
+    if not free:
+        return b3
+    from .trees import points_in_polygon
+    gone = [id(r) for r in free if any(points_in_polygon(
+        np.vstack([r[:, :2].mean(axis=0), r[:, :2] * 0.8 + r[:, :2].mean(axis=0) * 0.2]), c).mean() > 0.6 for c in cellars)]
+    if not gone:
+        return b3
+    import copy
+    b3 = copy.copy(b3)
+    b3.roofs = [r for r in roofs if id(r) not in gone]
+    return b3
+
+
+def _from_3d(mesh, b, off, zfloor, wall, roof, kind3d, ground=None):
     """Walls and roofs of a swissBUILDINGS3D building, moved by -off (chunk origin, push).
     Returns (eave = lowest roof edge, top)."""
     plain = B3D_PLAIN.get(kind3d)
@@ -499,10 +565,7 @@ def _from_3d(mesh, b, off, zfloor, wall, roof, kind3d):
     roofs = [r - off for r in b.roofs if len(r) >= 3]
     walls = [w - off for w in b.walls if len(w) >= 3]
     up = np.array([0.0, 0.0, 1.0])
-    foot = {}                        # lowest wall point per corner (5 cm)
-    for p in (np.concatenate(walls) if walls else ()):
-        k = (round(p[0] * 20), round(p[1] * 20))
-        foot[k] = min(foot.get(k, np.inf), p[2])
+    foot = closed.feet(walls)        # lowest wall point per corner (5 cm)
     for w in walls:
         n = _newell(w)
         if n is None:
@@ -515,14 +578,25 @@ def _from_3d(mesh, b, off, zfloor, wall, roof, kind3d):
         w = w.copy()
         # (corner by corner, the same for every triangle that shares it: with the lowest point of each
         # triangle only one of two neighbours went down and a slanted slit opened between them)
-        low = np.array([p[2] < foot[(round(p[0] * 20), round(p[1] * 20))] + 0.05 for p in w])
+        low = np.array([p[2] < foot.get((round(p[0] * 20), round(p[1] * 20)), -np.inf) + 0.05 for p in w])
         w[low, 2] -= 1.0             # into the ground: the terrain under a house is not the model's
         uv2 = np.column_stack([w @ h, w[:, 2] - zfloor])
         _planar(mesh, wall, w, n, uv2)
+    roofs, free = _apart(roofs, walls)
+    if free:                     # platform roofs beside it: slabs on posts
+        _open_roof(mesh, free)
+        _canopy_posts(mesh, free, zfloor, ground=ground)
     roofs = _attached_roofs(roofs, walls)
+    if walls:                    # closed all round: up to the roof, and a lid where the survey has none
+        for q, n in closed.gaps(walls, roofs):
+            h = np.array([-n[1], n[0]])
+            _planar(mesh, wall, q, np.array([n[0], n[1], 0.0]), np.column_stack([q[:, :2] @ h, q[:, 2] - zfloor]))
+        if kind3d not in B3D_PLAIN:
+            for q in closed.lids([g - off for g in b.grounds if len(g) >= 3], roofs, walls):
+                _planar(mesh, "irl_roof_flat", q, up, q[:, :2], back="irl_plinth")
     eave, top = np.inf, -np.inf
     if not walls:
-        _fascia(mesh, roofs)
+        _open_roof(mesh, [r for r in roofs if (n := _newell(r)) is not None and abs(n[2]) > 0.2])
     for r in roofs:
         n = _newell(r)
         if n is None:
@@ -531,8 +605,6 @@ def _from_3d(mesh, b, off, zfloor, wall, roof, kind3d):
             n = -n
         if not walls and n[2] > 0.2:      # an open roof is a slab, no sheet of paper
             eave, top = min(eave, float(r[:, 2].min())), max(top, float(r[:, 2].max()))
-            _planar(mesh, "irl_roof_flat", r, n, r[:, :2])
-            _planar(mesh, "irl_plinth", r - [0, 0, SLAB], -n, r[:, :2])
             continue
         eave, top = min(eave, float(r[:, 2].min())), max(top, float(r[:, 2].max()))
         if n[2] > 0.97:              # flat roof (its underside too: an overhang seen from below)
@@ -543,13 +615,25 @@ def _from_3d(mesh, b, off, zfloor, wall, roof, kind3d):
         s = np.cross(n, e)           # up the slope, in the roof plane
         mat = "irl_plinth" if kind3d in ("Mauer gross", "Mauer gross gedeckt") else roof
         _planar(mesh, mat, r, n, np.column_stack([r @ e, r @ s]) * 2.0,
-                back="irl_d_wood" if kind3d not in B3D_PLAIN or kind3d in ("Offenes Gebaeude", "Flugdach") else None)
+                back="irl_d_wood")
     if not np.isfinite(eave):
         zs = np.concatenate([w[:, 2] for w in walls]) if walls else np.array([zfloor + 3.0])
         eave = top = float(zs.max())
     elif not walls:
-        _canopy_posts(mesh, roofs, zfloor)
+        _canopy_posts(mesh, roofs, zfloor, ground=ground)
     return eave, top, walls
+
+
+def _open_roof(mesh, roofs):
+    """Roof pieces as a slab: top, underside and edge."""
+    _fascia(mesh, roofs)
+    for r in roofs:
+        n = _newell(r)
+        if n is None or abs(n[2]) <= 0.2:
+            continue
+        n = -n if n[2] < 0 else n
+        _planar(mesh, "irl_roof_flat", r, n, r[:, :2])
+        _planar(mesh, "irl_plinth", r - [0, 0, SLAB], -n, r[:, :2])
 
 
 SLAB = 0.35          # m: thickness of an open roof (canopy, platform or bus-stop roof)
@@ -594,9 +678,29 @@ def _near_fuel(a, fuel, reach=40.0):
     return any(np.linalg.norm(c - f) < reach for f in fuel)
 
 
-def _canopy_posts(mesh, roofs, zfloor, inset=0.6, size=0.24):
+def _clusters(roofs, snap=0.3):
+    """Roof pieces grouped by common corners (one roof each)."""
+    keys = [{tuple(np.round(p / snap).astype(int)) for p in r} for r in roofs]
+    out = []
+    for r, k in zip(roofs, keys):
+        hit = [g for g in out if g[1] & k]
+        out = [g for g in out if not g[1] & k]
+        out.append(([q for g in hit for q in g[0]] + [r], k.union(*[g[1] for g in hit])))
+    return [g[0] for g in out]
+
+
+POST_MAX = 14.0      # m: no post is taller
+
+
+def _canopy_posts(mesh, roofs, zfloor, inset=0.6, size=0.24, ground=None):
     """Posts under a roof-only 3D object (station canopy, Flugdach): along its outline, inset a little,
-    from the ground to the roof's underside there."""
+    from the ground to the roof's underside there. ground(x, y): the ground at each post (one height for the
+    whole roof left roofs on a slope hanging)."""
+    lone = _clusters(roofs)
+    if len(lone) > 1:
+        for q in lone:
+            _canopy_posts(mesh, q, zfloor, inset, size, ground)
+        return
     pts = np.concatenate([r for r in roofs])
     if len(pts) < 3:
         return
@@ -617,12 +721,13 @@ def _canopy_posts(mesh, roofs, zfloor, inset=0.6, size=0.24):
         q = p + d / L * inset
         near = pts[np.argsort(np.linalg.norm(xy - q, axis=1))[:3]]
         z1 = float(near[:, 2].min()) - 0.05
-        if z1 - zfloor < 2.0:
+        z0 = zfloor if ground is None else float(ground(q[:1], q[1:2])[0])
+        if z1 - z0 < 2.0 or z1 - z0 > POST_MAX:
             continue
         h = size / 2
         for (ax, ay), (bx, by), n in (((-h, -h), (h, -h), (0, -1)), ((h, -h), (h, h), (1, 0)),
                                        ((h, h), (-h, h), (0, 1)), ((-h, h), (-h, -h), (-1, 0))):
-            quad = np.array([(q[0] + ax, q[1] + ay, zfloor - 0.5), (q[0] + bx, q[1] + by, zfloor - 0.5),
+            quad = np.array([(q[0] + ax, q[1] + ay, z0 - 0.5), (q[0] + bx, q[1] + by, z0 - 0.5),
                              (q[0] + bx, q[1] + by, z1), (q[0] + ax, q[1] + ay, z1)])
             _planar(mesh, "irl_plinth", quad, np.array([n[0], n[1], 0.0]),
                     np.column_stack([quad[:, 0] + quad[:, 1], quad[:, 2]]) * 0.5)
@@ -949,6 +1054,12 @@ def build_all(areas, dem, dsm, region, roads, index, chunk=TILE, log=print):
             keyed.append(((int(c[0] // chunk), int(c[1] // chunk)), a))
     keyed.sort(key=lambda ka: ka[0])
     n_jobs = max(1, min(len(keyed) // 20, 4 * parallel.WORKERS))
+    cellars = [np.asarray(a.outers[0], float) for a in areas if a.tags.get("building") and a.outers
+               and (a.tags.get("location") == "underground" or str(a.tags.get("layer", "0")).startswith("-"))]
+    if cellars:
+        for _, a in keyed:
+            if getattr(a, "b3d", None) is not None:
+                a.b3d = _not_cellars(a.b3d, cellars)
     groups, cur, size = [], [], max(1, len(keyed) // n_jobs)
     for k, (key, a) in enumerate(keyed):
         if len(cur) >= size and key != keyed[k - 1][0]:
@@ -1024,7 +1135,8 @@ def build(areas, height, region, chunk=TILE, log=print, surface=None, road_dist=
             if glass:
                 wall = "irl_wall_glass"
             roof = f"irl_roof_tile_{_variant(abs(a.id) + zlib.crc32(b3.egid.encode()), 'roof', len(tex.ROOFS))}"
-            ze, top, walls3 = _from_3d(m, b3, np.array([ox - shift[0], oy - shift[1], 0.0]), zfloor, wall, roof, kind3d)
+            ze, top, walls3 = _from_3d(m, b3, np.array([ox - shift[0], oy - shift[1], 0.0]), zfloor, wall, roof, kind3d,
+                                       ground=lambda x, y: height(x + ox, y + oy))
             if not glass and kind not in ("parking", "roof") and kind3d not in B3D_PLAIN and kind not in SMALL and area >= 25 \
                     and top - zfloor >= 2.6:
                 _details_3d(m, _wall_lines(walls3), zfloor, style, industrial, kind, area, np.array([ox, oy]),
@@ -1046,6 +1158,8 @@ def build(areas, height, region, chunk=TILE, log=print, surface=None, road_dist=
                     eave, ridge = max(2.4, e_low), zfloor + top_
                 else:
                     eave = max(2.4, top_ if not pitched else e_low)
+        if "irl:max_height" in a.tags:            # (under a bridge: buildings3d._under_deck)
+            eave, pitched, ridge = min(eave, float(a.tags["irl:max_height"]) - 0.45), False, None
         ze = zfloor + eave
         wall = "irl_concrete" if bunker else _wall_material(kind, a.id)
 
@@ -1070,7 +1184,7 @@ def build(areas, height, region, chunk=TILE, log=print, surface=None, road_dist=
             parapet = 0.0 if small else 0.45
             _walls(m, wall, local, z0, ze + parapet, zfloor, plinth=not bunker)
             if parapet:   # inner face of the parapet
-                _walls(m, "irl_plinth", local[::-1], ze, ze + parapet, zfloor, plinth=False)
+                _parapet(m, local, ze, ze + parapet, zfloor)
             for i0, i1, i2 in triangulate(local):
                 p = [(local[i][0], local[i][1], ze) for i in (i0, i1, i2)]
                 uv = [(local[i][0] / 4, local[i][1] / 4) for i in (i0, i1, i2)]

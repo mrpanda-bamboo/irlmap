@@ -442,7 +442,28 @@ def _fuel_station(mesh, roads, index, ground, ring, centre, pumps=None, houses=N
     return True
 
 
-def build(ways, nodes, roads, index, ground, log=print, areas=(), pumps=None, houses=None, roofs3d=None):
+def _beside_walls(p, z, tris, near=1.6):
+    """Pieces (points, heights) of a mapped wall that do not run along a retaining wall already built there: the two
+    stood in each other, half of the small one sticking out of the big one's face."""
+    if tris is None or not len(tris):
+        return [(p, z)]
+    lo, hi = p.min(axis=0) - near, p.max(axis=0) + near
+    t = tris[((tris[..., :2].max(axis=1) >= lo) & (tris[..., :2].min(axis=1) <= hi)).all(axis=1)][..., :2]
+    if not len(t):
+        return [(p, z)]
+    a, b = np.concatenate([t[:, 0], t[:, 1], t[:, 2]]), np.concatenate([t[:, 1], t[:, 2], t[:, 0]])
+    d = np.full(len(p), np.inf)
+    ab = b - a
+    ll = np.maximum((ab ** 2).sum(axis=1), 1e-9)
+    for i, q in enumerate(p):
+        u = np.clip(((q - a) * ab).sum(axis=1) / ll, 0, 1)
+        d[i] = np.hypot(*(a + u[:, None] * ab - q).T).min()
+    keep = np.r_[False, d > near, False]
+    e = np.flatnonzero(keep[1:] != keep[:-1]).reshape(-1, 2)
+    return [(p[i:j], z[i:j]) for i, j in e if j - i >= 3]
+
+
+def build(ways, nodes, roads, index, ground, log=print, areas=(), pumps=None, houses=None, roofs3d=None, built_walls=None):
     """pumps: optional list that receives (x, y, z) of every fuel pump built. houses: building
     footprints (petrol station canopies keep clear of them)."""
     from . import validate
@@ -462,7 +483,10 @@ def build(ways, nodes, roads, index, ground, log=print, areas=(), pumps=None, ho
             z0 = _ground(ground, p0)
             if np.isnan(z0).any():
                 continue
-            for p, z in _off_decks(p0, z0, decks, hb):
+            pieces = _off_decks(p0, z0, decks, hb)
+            if b in ("wall", "retaining_wall"):
+                pieces = [q for p, z in pieces for q in _beside_walls(p, z, built_walls)]
+            for p, z in pieces:
                 length = float(np.sum(np.linalg.norm(np.diff(p, axis=0), axis=1)))
                 if b == "hedge":
                     _strip(mesh, "bw_hedge", p, z, _height(w.tags, HEDGE_H), HEDGE_W, tile=1.5)

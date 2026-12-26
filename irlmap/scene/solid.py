@@ -19,7 +19,9 @@ ROADSIDE = {"irl_concrete", "rs_rail", "rs_metal", "rs_island", "rw_dark", "rw_b
 DETAIL = {"irl_d_wood", "irl_d_shutter", "irl_d_stone", "irl_d_metal"}
 SKIRT_MIN = 0.03        # m: a rim this far above the ground beside it gets an apron
 SKIRT_MAX = 8.0         # m: the longest one (nothing below: SKIRT_VOID)
+SKIRT_DECK = 1.5     # m: a deck this close under an edge carries it
 SKIRT_VOID = 1.5
+SKIRT_TALL = 0.75       # m: a taller one is a concrete wall
 
 
 def _single(P):
@@ -38,14 +40,22 @@ def _single(P):
     return one
 
 
-def backs(mesh: Mesh, want=None) -> Mesh:
+def backs(mesh: Mesh, want=None, also=()) -> Mesh:
+    """also: other meshes whose faces may be the backs of this one's."""
     out = Mesh()
-    for mat, part in mesh.parts.items():
-        if not len(part.indices) or (want is not None and mat not in want):
+    full = {mat: (np.asarray(part.positions, float), np.asarray(part.indices, np.int64).reshape(-1, 3))
+            for mat, part in mesh.parts.items() if len(part.indices)}
+    if not full:
+        return out
+    # (over all materials: the timber under a roof is the back of its tiles. Turned round once more it lay in the
+    # tiles' own plane, and brown boards flickered through every roof)
+    alone = np.split(_single(np.concatenate([P[I] for P, I in full.values()] + [ramps.triangles(m) for m in also])),
+                     np.cumsum([len(I) for _, I in full.values()]))
+    for (mat, (P, I)), one in zip(full.items(), alone):
+        if want is not None and mat not in want:
             continue
-        P = np.asarray(part.positions, float)
-        I = np.asarray(part.indices, np.int64).reshape(-1, 3)
-        I = I[_single(P[I])]
+        part = mesh.parts[mat]
+        I = I[one]
         if not len(I):
             continue
         used, sub = np.unique(I, return_inverse=True)
@@ -57,9 +67,11 @@ def backs(mesh: Mesh, want=None) -> Mesh:
     return out
 
 
-def skirts(paving: Mesh, others, log=print) -> Mesh:
+def skirts(paving: Mesh, others, log=print, decks=None) -> Mesh:
     """Aprons under the free edges of the paving. others: triangle arrays of everything the edge may lie on
-    (ground as drawn, road ribbons, kerbs, walls)."""
+    (ground as drawn, road ribbons, kerbs, walls). decks: triangles of the bridge structures: an edge with one right
+    under it has its own concrete face (the apron hung in the same plane down to the street below: a tall wall
+    of two materials that shimmered)."""
     out = Mesh()
     T = ramps.triangles(paving)
     if native.lib is None or not len(T):
@@ -76,6 +88,13 @@ def skirts(paving: Mesh, others, log=print) -> Mesh:
         t, i, _ = bvh.cast(O, (0, 0, -1), SKIRT_MAX)
         drop[k] = np.where(i >= 0, t - 0.02, SKIRT_VOID)
     need = drop.max(axis=0) > SKIRT_MIN
+    if decks is not None and len(decks) and need.any():
+        under = native.Bvh(np.asarray(decks, float) - base)
+        held = np.zeros(len(A), bool)
+        for f, inn in ((0.5, 0.12), (0.5, 0.4), (0.1, 0.2), (0.9, 0.2)):
+            O = A * (1 - f) + B * f - np.column_stack([n * inn, np.full(len(A), -0.05)]) - base
+            held |= under.cast(O, (0, 0, -1), SKIRT_DECK)[1] >= 0
+        need &= ~held
     A, B, n, h0, h1 = A[need], B[need], n[need], drop[0][need] + 0.12, drop[1][need] + 0.12
     m = len(A)
     if not m:
@@ -89,10 +108,17 @@ def skirts(paving: Mesh, others, log=print) -> Mesh:
     g = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
     flip = (g * N[F[:, 0]]).sum(axis=1) < 0
     F[flip] = F[flip][:, ::-1]
-    q = out.part("pave_asphalt")
-    q.positions = [tuple(v) for v in np.concatenate([V, V]).tolist()]
-    q.normals = [tuple(v) for v in np.concatenate([N, -N]).tolist()]
-    q.uvs = [tuple(v) for v in np.concatenate([U, U]).tolist()]
-    q.indices = [tuple(t) for t in np.concatenate([F, F[:, ::-1] + 4 * m]).tolist()]
+    tall = np.maximum(h0, h1) > SKIRT_TALL          # (asphalt standing 7 m high beside a retaining wall)
+    for mat, those, size in (("pave_asphalt", ~tall, 1.0), ("pave_concrete", tall, 4.0)):
+        f = F[np.tile(those, 2)]
+        if not len(f):
+            continue
+        used, f = np.unique(f, return_inverse=True)
+        f = f.reshape(-1, 3)
+        q = out.part(mat)
+        q.positions = [tuple(v) for v in np.concatenate([V[used], V[used]]).tolist()]
+        q.normals = [tuple(v) for v in np.concatenate([N[used], -N[used]]).tolist()]
+        q.uvs = [tuple(v) for v in (np.concatenate([U[used], U[used]]) * size).tolist()]
+        q.indices = [tuple(t) for t in np.concatenate([f, f[:, ::-1] + len(used)]).tolist()]
     log(f"Paving: {ln[need].sum() / 1000:.1f} km of free edges closed down to the ground")
     return out

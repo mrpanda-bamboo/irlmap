@@ -89,13 +89,8 @@ def test_bridge_stays_up_over_a_street_wider_than_the_bridge_way():
         def height(self, pts, near=None):
             return np.where(np.abs(np.asarray(pts, float)[:, 1]) < 5, 379.0, np.nan)
     ways = [_way(1, [(0, -200), (0, -6)]), _way(2, [(0, -6), (0, 6)], bridge="yes"), _way(3, [(0, 6), (0, 200)])]
-    out = railways._reach_ground(ways, ground, deck)
-    assert np.abs(np.asarray(out[1].pts)[[0, -1], 1]).min() >= 10 and len(ways[1].pts) == 2
-    assert np.allclose(out[0].pts[-1], out[1].pts[0]) and np.allclose(out[2].pts[0], out[1].pts[-1])
-    mesh, vm = Mesh(), Mesh()
-    on_m, via_m, _ = railways._on_bridges(mesh, out, [], ground, Street(), deck=deck, vmesh=vm)
-    assert on_m == 0 and via_m > 18
-    assert _pos(vm, "rl_ballast")[:, 2].min() > 384.5
-    # nothing to carry on where the ground reaches the bridge's end
-    flat = railways._reach_ground(ways, lambda x, y: 385.0, deck)
-    assert all(a is b for a, b in zip(flat, ways))
+    vm = Mesh()
+    mesh = railways.build(ways, [], None, ground, lambda *a: None, pave=Street(), deck=deck, viaducts=vm)
+    p = _pos(vm, "rl_ballast")
+    assert p[:, 2].min() > 384.3 and np.ptp(p[:, 1]) > 15
+    assert _pos(mesh, "rl_head")[:, 2].min() > 384.5

@@ -76,12 +76,3 @@ def test_steep_slope_of_paving_goes_as_a_whole():
     pos, _, _, tris = paved._poly_arrays(polys, lambda x, y: 500.0 - max(0.0, x - 10.0), [], NoRoads(), 4.0)
     c = pos[tris].mean(axis=1)
     assert (c[:, 0] < 10).sum() > 300 and ((c[:, 0] > 14) & (c[:, 0] < 27)).sum() == 0
-
-
-def test_tram_deck_does_not_sag():
-    from irlmap.scene.tram import _nosag
-    z = np.r_[np.full(20, 412.0), np.linspace(412, 408, 10), np.linspace(408, 411, 10), np.full(20, 411.0)]
-    out = _nosag(z)
-    assert out.min() > 410.5 and np.abs(np.diff(out)).max() < 0.45
-    ramp = np.linspace(405.0, 412.0, 60)                       # a ramp down to the street stays
-    assert np.allclose(_nosag(ramp), ramp)

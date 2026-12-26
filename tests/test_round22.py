@@ -61,10 +61,8 @@ def test_canopy_gets_posts():
     assert not m.is_empty()
 
 
-def test_surveyed_buildings_are_never_dropped_and_rails_are_clipped():
+def test_surveyed_buildings_are_never_dropped():
     roads_src = (ROOT / "irlmap" / "scene" / "roads.py").read_text(encoding="utf-8")
     assert "worst > 0.45 * width and not surveyed" in roads_src
-    rail = (ROOT / "irlmap" / "scene" / "railways.py").read_text(encoding="utf-8")
-    assert "only where there is ground" in rail and "drawn.height(rp, near=base)" in rail
     hud = (ROOT / "irlmap" / "acapp" / "irlmap_hud" / "irlmap_hud.lua").read_text(encoding="utf-8")
     assert "'fell off'" in hud and "standLogged" in hud

@@ -244,6 +244,39 @@ def is_pillar(b) -> bool:
             and size[2] > PILLAR_SLIM * max(float(size[:2].max()), 2.0))
 
 
+DECK_ROOM = 1.5     # m from a bridge's surface down to the roof of a house under it
+
+
+def _under_deck(ring, decks, dem):
+    """Height that a house standing under a bridge may have (None: it stands under none). The surface model shows the
+    bridge there: its flat roof was built at the height of the carriageway and came out of the asphalt."""
+    from ..scene.roads import _project_many
+    from ..scene.trees import points_in_polygon
+    lo, hi = ring.min(axis=0), ring.max(axis=0)
+    near = [r for r in decks if (r.pts.min(axis=0) - r.hw < hi).all() and (r.pts.max(axis=0) + r.hw > lo).all()]
+    if not near:
+        return None
+    step = max(1.0, float(np.sqrt((hi - lo).prod() / 400)))
+    gx, gy = np.meshgrid(np.arange(lo[0] + step / 2, hi[0], step), np.arange(lo[1] + step / 2, hi[1], step))
+    p = np.column_stack([gx.ravel(), gy.ravel()])
+    p = p[points_in_polygon(p, ring)]
+    if not len(p):
+        return None
+    g = np.asarray(dem.sample(p[:, 0], p[:, 1]), float)
+    room = np.full(len(p), np.inf)
+    for r in near:
+        t, d, _ = _project_many(p, r.pts[:-1], r.pts[1:])
+        k = d.argmin(axis=1)
+        i = np.arange(len(p))
+        z = r.z[k] + np.clip(t[i, k], 0, 1) * (r.z[k + 1] - r.z[k])
+        on = (d[i, k] < r.hw + 0.5) & (z - g > 2.5)
+        room[on] = np.minimum(room[on], (z - g)[on])
+    under = np.isfinite(room)
+    if under.mean() < 0.3:
+        return None
+    return float(room[under].min()) - DECK_ROOM
+
+
 def bridge_piers(areas, roads, dem=None) -> int:
     """Piers of big bridges are in the building model as houses (Bern, Kornhausbruecke: 8 x 8 m and 38 m
     high, windows all the way up). A slender one under or right beside a deck that ends at about the
@@ -265,6 +298,12 @@ def bridge_piers(areas, roads, dem=None) -> int:
                     areas.remove(a)
                     n += 1
                     break
+            else:
+                room = _under_deck(o, decks, dem)
+                if room is not None and room < 2.2:
+                    areas.remove(a)
+                elif room is not None:
+                    a.tags["irl:max_height"] = f"{room:.2f}"
             continue
         if b is None or not (b.walls or b.roofs) or b.kind.startswith("Mauer"):
             continue

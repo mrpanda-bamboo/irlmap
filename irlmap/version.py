@@ -4,10 +4,24 @@ VERSION is the app (launcher + generator code). GENERATOR is bumped whenever a r
 better track: tracks remember the generator that built them, and the library offers a rebuild for
 older ones."""
 
-VERSION = "2.17.0"
-GENERATOR = 31
+VERSION = "2.18.0"
+GENERATOR = 32
 
 CHANGELOG = [
+    {"version": "2.18.0", "generator": 32, "date": "2026-12-26", "title": "Rails as one network, smooth bridges, closed houses",
+     "items": ["All tracks are one network: rail bridges, ramps and yards meet at one height, trams never drop off a bridge",
+               "Ballast only where there is railway land; sidings and trams in streets lie flush in the asphalt",
+               "Bridge piers keep off tram tracks",
+               "Ramps and side streets end at the main carriageway of a bridge; footways and parapets widen gradually",
+               "Roofs, eaves and walls of all houses are closed; streets through a house have a proper passage",
+               "Retaining walls are solid, with level ground at their foot",
+               "Windows no longer flicker in the distance, no more shimmering bridge walls",
+               "The hill over a tunnel stays closed, also where a surveyed square runs into the tube",
+               "Tunnel roofs stay below the paving above them; houses under a bridge stay under its deck",
+               "Tram bridges no longer arch; stop lines only on their own street",
+               "Slits between ground, walls and asphalt are closed; paths over a tunnel are closed at their sides",
+               "Walls beside a deep drop have a proper parapet; guard rails also at open bridge edges",
+               "Platform roofs are slabs on posts; roofs of underground buildings no longer hang in the air"]},
     {"version": "2.17.0", "generator": 31, "date": "2026-12-24", "title": "Nothing to see through, clean bridges, courses in areas",
      "items": ["Houses, walls, roofs, bridges and tunnels are closed on every side; squares and paths reach down to the ground",
                "Open roofs (bus stations, platforms) are thick slabs on solid posts, with paving under them",

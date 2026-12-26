@@ -1547,6 +1547,10 @@ def profiles(roads, dem, log=print, deck=None, rail_bridges=()):
             breaks += ease_breaks(roads, only=only, index=every)
     if breaks:
         log(f"Roads: {breaks} sudden changes of grade eased")
+    n_wide = ease_widths(roads)
+    n_deck = cut_on_decks(roads, every)
+    if n_wide or n_deck:
+        log(f"Bridges: {n_wide} pieces widened gradually, {n_deck} points of ramps and links end at the deck they join")
     n_under = cut_under_decks(roads, every)
     if n_under:
         log(f"Bridges: {n_under} ways end at a bridge they pass under (no room for them there)")
@@ -1653,6 +1657,93 @@ def _taper(roads, joints):
         r.flare = np.maximum(r.flare, dh * f * f * (3 - 2 * f))
         count += 1
     return count
+
+
+WIDEN = 0.12       # a carriageway edge moves out by at most this much per metre along the street
+WIDEN_REACH = 40.0
+
+
+def ease_widths(roads) -> int:
+    """No jump in the edge of a carriageway along a street: where the next piece (or the next point) is wider, the
+    narrower one widens towards it at WIDEN. On bridges everywhere (footway, parapet and lane sprang sideways by up
+    to 2.5 m within a point or two), on the ground only where a bridge begins or ends. Returns the pieces changed."""
+    changed, done = 0, set()
+    for ri, r in enumerate(roads):
+        if ri in done or not r.bridge or r.tunnel or r.z is None or len(r.pts) < 2:
+            continue
+        parts, s = _chain_view(roads, ri)
+        ids = np.concatenate([np.full(len(o), rj) for rj, o in parts])
+        at = np.concatenate([o for _, o in parts])
+        done |= {rj for rj, _ in parts}
+        hw = np.array([roads[k].hw for k in ids])
+        fl = np.array([0.0 if roads[k].flare is None or len(roads[k].flare) != len(roads[k].pts) else roads[k].flare[i]
+                       for k, i in zip(ids, at)])
+        deck = np.array([roads[k].bridge and not roads[k].tunnel for k in ids])
+        edge = hw + fl
+        # (the rounded corner of a junction on the ground stays what it is: it is measured without its flare)
+        src = np.where(deck, edge, hw)
+        want = edge.copy()
+        for i in range(len(edge)):
+            near = np.flatnonzero(np.abs(s - s[i]) < WIDEN_REACH)
+            near = near[deck[near] | deck[i]]
+            if len(near):
+                want[i] = max(want[i], float((src[near] - WIDEN * np.abs(s[near] - s[i])).max()))
+        for rj in dict.fromkeys(ids.tolist()):
+            m = ids == rj
+            add = want[m] - edge[m]
+            if roads[rj].ring or add.max() < 0.02:
+                continue
+            o = roads[rj]
+            f = np.zeros(len(o.pts)) if o.flare is None or len(o.flare) != len(o.pts) else o.flare.copy()
+            f[at[m]] = want[m] - o.hw
+            o.flare = f
+            changed += 1
+    return changed
+
+
+DECK_LAP = 1.2       # m a deck runs onto the carriageway of the deck it joins
+
+
+def cut_on_decks(roads, index) -> int:
+    """On bridges, too, a road ends at the edge of the more important one it joins (_pin_junctions does it on the
+    ground): a link of 13 m lay across all lanes of a flyover with its own edge lines. index: with bridges.
+    Returns the points left out."""
+    n_cut = 0
+    for ri in sorted(range(len(roads)), key=lambda k: _key(roads, k), reverse=True):
+        r = roads[ri]
+        if not r.bridge or r.tunnel or r.ring or r.z is None or len(r.pts) < 2:
+            continue
+        me = _key(roads, ri)
+        if r.keep is None or len(r.keep) != len(r.pts):
+            r.keep = np.ones(len(r.pts), bool)
+        lo, hi = r.pts.min(axis=0) - 1, r.pts.max(axis=0) + 1
+        same = {k for k, _ in r.chain} if r.chain else set()
+        pairs = [(oj, si) for oj, si in index.near(lo[0], lo[1], hi[0], hi[1])
+                 if oj != ri and oj not in same and roads[oj].z is not None and not roads[oj].tunnel
+                 and _key(roads, oj) > me and (roads[oj].keep is None or (roads[oj].keep[si] and roads[oj].keep[si + 1]))]
+        if not pairs:
+            continue
+        segs = _Segs(roads, pairs)
+        t, dist, off = _project_many(r.pts, segs.a, segs.b)
+        ohw = segs.half_width(t)
+        inside = dist < ohw - DECK_LAP
+        zo = np.array([[roads[oj].z[si] for oj, si in pairs], [roads[oj].z[si + 1] for oj, si in pairs]])
+        zs = zo[0] * (1 - t) + zo[1] * t
+        inside &= np.abs(zs - r.z[:, None]) < 1.0
+        deep = inside.any(axis=1)
+        if not deep.any():
+            continue
+        # a ramp merging alongside keeps its own lane until it lies wholly on the other carriageway
+        k = np.where(inside, dist, np.inf).argmin(axis=1)
+        rows = np.arange(len(r.pts))
+        sd = segs.b - segs.a
+        sd = sd / np.maximum(np.linalg.norm(sd, axis=1, keepdims=True), 1e-9)
+        par = np.abs((r.dirs() * sd[k]).sum(axis=1))
+        whole = dist[rows, k] + r.hw < ohw[rows, k] + 0.3
+        deep &= whole | (par < 0.94)
+        r.keep &= ~deep
+        n_cut += int(deep.sum())
+    return n_cut
 
 
 LINK_NEAR = 25.0   # m along a street: its pieces closer than this never pin each other

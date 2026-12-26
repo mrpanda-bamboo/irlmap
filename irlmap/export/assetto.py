@@ -404,9 +404,9 @@ def _terrain_kn5(scene, path, progress, log):
     urban = _urban_tiles(scene.roads, getattr(scene, "building_chunks", None))
     jobs = []
     for t in scene.terrain:
-        n = int(round(np.sqrt(len(t.positions))))
+        n = int(round(128 / t.res)) + 1       # (the grid; more points may follow it: tunnels.hill_caps)
         jobs.append((scene.ortho.get((t.i, t.j)) or Image.new("RGB", (64, 64), (96, 110, 80)),
-                     t.positions[:, 2].reshape(n, n), t.res, (t.i, t.j) in urban))
+                     t.positions[:n * n, 2].reshape(n, n), t.res, (t.i, t.j) in urban))
     rock = (rock, wall)
     from .. import DATA_ROOT
     folder = DATA_ROOT / "cache" / "dds"
@@ -1023,6 +1023,43 @@ def _tree3d_arrays(trees, sel, seed=0):
     return leaf.arrays(), bark.arrays()
 
 
+DETAIL_CELL = 128.0                                  # m: facade details per mesh
+DETAIL_NEAR = 170.0
+DETAIL_FAR = ((DETAIL_NEAR, 365.0), (350.0, 750.0))  # m from the mesh in which the far panes show
+DETAIL_OFF = (0.18, 0.55)                            # m they stand further out
+FAR_PANES = ("irl_d_window", "irl_d_shutter", "irl_d_door")
+
+
+def _cells(mesh, size):
+    """{(cx, cy): Mesh} of the triangles by the cell of their middle."""
+    out = {}
+    for mat, part in mesh.parts.items():
+        if not part.indices:
+            continue
+        P, N, U = (np.asarray(v, float) for v in (part.positions, part.normals, part.uvs))
+        I = np.asarray(part.indices, np.int64).reshape(-1, 3)
+        key = np.floor(P[I][:, :, :2].mean(axis=1) / size).astype(int)
+        cells, inv = np.unique(key, axis=0, return_inverse=True)
+        for k, c in enumerate(cells):
+            used, back = np.unique(I[inv.ravel() == k], return_inverse=True)
+            q = out.setdefault((int(c[0]), int(c[1])), Mesh()).part(mat)
+            q.positions, q.normals, q.uvs = P[used].tolist(), N[used].tolist(), U[used].tolist()
+            q.indices = back.reshape(-1, 3).tolist()
+    return out
+
+
+def _far_panes(detail, off):
+    """Windows, shutters and doors of a facade mesh moved out of the wall by off."""
+    out = Mesh()
+    for mat in FAR_PANES:
+        part = detail.parts.get(mat)
+        if part is not None and part.indices:
+            q = out.part(mat)
+            q.positions = (np.asarray(part.positions, float) + np.asarray(part.normals, float) * off).tolist()
+            q.normals, q.uvs, q.indices = part.normals, part.uvs, part.indices
+    return out
+
+
 def _objects_kn5(scene, path, log):
     w = kn5.Writer()
     ids = _building_materials(w)
@@ -1042,10 +1079,16 @@ def _objects_kn5(scene, path, log):
                 one.parts[mat] = part
                 (detail if mat.startswith("irl_d_") else body).extend(one, offset=(ox, oy, 0.0))
         bgroup.children += _mesh_nodes(w, body, f"1WALL_b{bx}_{by}", ids, lod_out=2500.0)
-        bgroup.children += _mesh_nodes(w, detail, f"bdet{bx}_{by}", ids, lod_out=700.0)
+        # (the depth buffer cannot tell a window from the wall 7 cm behind it from about 200 m on: whole facades
+        #  flickered. Far away a plain copy of the panes stands well in front of the wall instead)
+        for (cx, cy), one in _cells(detail, DETAIL_CELL).items():
+            bgroup.children += _mesh_nodes(w, one, f"bdet{cx}_{cy}", ids, lod_out=DETAIL_NEAR + 15.0)
+            for k, (lod_in, lod_out) in enumerate(DETAIL_FAR):
+                bgroup.children += _mesh_nodes(w, _far_panes(one, DETAIL_OFF[k]), f"bfar{k}_{cx}_{cy}", ids,
+                                               lod_in=lod_in, lod_out=lod_out, cast_shadows=False)
         # the same faces from behind: nothing is see-through (scene/solid.py)
-        bgroup.children += _mesh_nodes(w, solid.backs(body), f"inside{bx}_{by}", ids, lod_out=600.0, cast_shadows=False)
-        bgroup.children += _mesh_nodes(w, solid.backs(detail, solid.DETAIL), f"insided{bx}_{by}", ids, lod_out=120.0,
+        bgroup.children += _mesh_nodes(w, solid.backs(body, also=[detail]), f"inside{bx}_{by}", ids, lod_out=600.0, cast_shadows=False)
+        bgroup.children += _mesh_nodes(w, solid.backs(detail, solid.DETAIL, also=[body]), f"insided{bx}_{by}", ids, lod_out=120.0,
                                        cast_shadows=False)
     if scene.bridges is not None and not scene.bridges.is_empty():
         bgroup.children += _mesh_nodes(w, scene.bridges, "1WALL_bridge", ids, lod_out=3000.0)

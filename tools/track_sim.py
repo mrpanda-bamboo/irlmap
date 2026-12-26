@@ -37,6 +37,7 @@ JOLT = 0.6           # g (the real car's worst on a good track was 0.41)
 HEAD = 3.8
 FAST = 1.3           # the ideal line is checked at this share of the traffic's speed there
 SIDE = 8.0           # m beside the lane that are looked at
+CLOSE = 0.6             # m from a car's middle to anything upright
 DROP = 2.5
 MAX_TRIS = 12500     # assetto.SOLID_TRIS
 PAINT = ("rs_paint", "paint_", "shadow", "rl_tram", "_rl_")      # (not "rl_": every house material is irl_...)
@@ -244,9 +245,13 @@ def put_down(T: Track, n, found, seed=1):
     for o in np.array([[6, 0], [-6, 0], [0, 6], [0, -6], [4, 4], [4, -4], [-4, 4], [-4, -4]], float):
         z, _ = T.down(c + [o[0], o[1], 0], above=15, reach=40)
         edge |= np.isnan(z)
+    # no car stands with its middle this close to a wall or a steep bank (the strip of footway behind a tunnel wall)
+    for a in np.arange(8) * np.pi / 4:
+        side = np.tile([np.cos(a), np.sin(a), 0.0], (n, 1))
+        edge |= T.cast(c + [0, 0, 0.5], side, CLOSE, want=WALL | DRIVE)[1] >= 0
     miss = np.zeros(n)
     for ah, sd in WHEELS:
-        z, _ = T.down(np.column_stack([c[:, :2] + d * ah + left * sd, c[:, 2]]), above=4.0, reach=40)      # (a bank beside the wheel is higher, not a hole)
+        z, _ = T.down(np.column_stack([c[:, :2] + d * ah + left * sd, c[:, 2]]), above=4.0, reach=90)      # (a bank beside the wheel is higher, not a hole)
         w = np.column_stack([d * ah + left * sd, np.zeros(n)])      # (a wheel behind a wall: no car stands so)
         _, wall = T.cast(c + [0, 0, 0.5], w, 1.0, want=WALL)[:2]
         miss += np.isnan(z) & (wall < 0)

@@ -63,43 +63,10 @@ def strip_texture(w=64, h=64) -> Image.Image:
     return Image.fromarray(out, "RGB")
 
 
-def _tram_ways(ways):
-    for w in ways:
-        t = w.tags
-        if t.get("railway") != "tram" or len(w.pts) < 2:
-            continue
-        if t.get("tunnel") not in (None, "no") or t.get("covered") == "yes":
-            continue
-        g = t.get("gauge", "")
-        gauge = int(g) / 1000.0 if g.isdigit() else GAUGE
-        yield gauge, np.asarray(w.pts, float), t.get("bridge") not in (None, "no")
-
-
 def _frame(pts):
     d = np.gradient(pts, axis=0)
     d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
     return np.column_stack([-d[:, 1], d[:, 0]])
-
-
-def _med(z, k=4):
-    fin = np.isfinite(z)
-    return np.array([np.nanmedian(z[max(0, i - k):i + k + 1]) if fin[max(0, i - k):i + k + 1].any() else np.nan
-                     for i in range(len(z))])
-
-
-class Surface:
-    """Drawn roads + finished paving (+ the deck strips built here): height closest to `near`."""
-
-    def __init__(self, drawn, pave):
-        self.parts = [s for s in (drawn, pave) if s is not None]
-
-    def height(self, pts, near):
-        z = np.full(len(pts), np.nan)
-        for s in self.parts:
-            zz = s.height(pts, near=near)
-            better = np.isfinite(zz) & (np.isnan(z) | (np.abs(zz - near) < np.abs(z - near)))
-            z = np.where(better, zz, z)
-        return z
 
 
 def _embed(mesh, pts, left, gauge, surf, base, ok):
@@ -134,41 +101,19 @@ def _embed(mesh, pts, left, gauge, surf, base, ok):
 
 def _bed(mesh, pts, left, gauge, zb, ground_z, seg):
     """Own track bed: ballast top, slopes to the ground, raised rails. seg: segments built."""
-    from .railways import _face, _rails, TILE_U
-    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+    from .railways import _bed as bed, _rail_pair
+
+    class T:
+        pass
+    t = T()
+    t.p, t.left, t.gauge = pts, left, gauge
+    t.s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
     top = zb + BED_H
-    half = BED_TOP / 2
-    for i in range(len(pts) - 1):
-        j = i + 1
-        if not seg[i]:
-            continue
-        a_l, a_r = pts[i] + left[i] * half, pts[i] - left[i] * half
-        b_l, b_r = pts[j] + left[j] * half, pts[j] - left[j] * half
-        u0, u1 = s[i] / TILE_U, s[j] / TILE_U
-        _face(mesh, "rl_ballast", [(*a_r, top[i]), (*b_r, top[j]), (*b_l, top[j]), (*a_l, top[i])],
-              (0, 0, 1), [(u0, 1), (u1, 1), (u1, 0), (u0, 0)])
-        for side, (ea, eb) in ((1.0, (a_l, b_l)), (-1.0, (a_r, b_r))):
-            fa, fb = ea + left[i] * side * BED_FOOT, eb + left[j] * side * BED_FOOT
-            _face(mesh, "rl_slope", [(*ea, top[i]), (*eb, top[j]), (*fb, ground_z[j] - 0.06), (*fa, ground_z[i] - 0.06)],
-                  (*(left[i] * side), 0.6), [(u0, 0), (u1, 0), (u1, 0.25), (u0, 0.25)])
-    t = top + RAIL_H
-    _rails(mesh, pts, left, gauge, {1.0: t, -1.0: t}, {1.0: top + 0.02, -1.0: top + 0.02}, seg=seg)
-    return float(np.sum(np.diff(s)[seg]))
-
-
-def _nosag(z, tol=0.4):
-    """A bridge deck never dips between two higher places: values under the lower of the two crests
-    around them (by more than tol) are holes in the surface model; bridged in a straight line."""
-    z = np.asarray(z, float)
-    f = np.isfinite(z)
-    if f.sum() < 3:
-        return z
-    low = np.where(f, z, -np.inf)
-    rim = np.minimum(np.maximum.accumulate(low), np.maximum.accumulate(low[::-1])[::-1])
-    good = f & (z >= rim - tol)
-    at = np.flatnonzero(good)
-    k = np.arange(len(z))
-    return np.where(good | (k < at[0]) | (k > at[-1]), z, np.interp(k, at, z[at]))
+    t.h = top + RAIL_H
+    bed(mesh, t, seg, top, {sd: (pts + left * sd * (BED_TOP / 2 + BED_FOOT), np.minimum(ground_z - 0.06, top - 0.03))
+                            for sd in (1.0, -1.0)})
+    _rail_pair(mesh, t, np.flatnonzero(seg))
+    return float(np.sum(np.diff(t.s)[seg]))
 
 
 def _level(decks):
@@ -194,6 +139,19 @@ def _level(decks):
                 num[i:i + 256] += f * zq[k]
                 w[i:i + 256] += f
         out.append((pts, left, R.smooth_1d(num / w, 4.0), seg))
+    return out
+
+
+RAISED = 1.2             # m over the ground (and no street there): the track gets a deck
+SHORT = 40.0             # m: a shorter piece of own bed between two streets is asphalt as well
+
+
+def _runs_only(mask, least):
+    """mask without its runs shorter than `least` points."""
+    out = np.zeros(len(mask), bool)
+    for r in R._runs(mask):
+        if r.stop - r.start >= least:
+            out[r] = True
     return out
 
 
@@ -249,130 +207,90 @@ def _structure(slabs, pts, left, zd, seg, sides, ground, below, rails):
         (hl, zl, jl), (hr, zr, jr) = (tuple(v[k] for v in sides[1.0]), tuple(v[k] for v in sides[-1.0]))
         top = np.minimum(zd[k], np.minimum(zl, zr)) - 0.05
         walls = (~(jl[:-1] | jl[1:]), ~(jr[:-1] | jr[1:]))
-        n += viaduct(slabs, pts[k], top, (hl, hr), ground, below, rails, walls=walls, alone=~(jl | jr))[0]
+        n += viaduct(slabs, pts[k], top, (hl, hr), ground, below, rails, walls=walls, alone=~(jl | jr), solid=3.4)[0]
     return n
 
 
-def build(ways, roads, index, ground, pave_mesh, deck=None, log=print):
-    """Tram tracks -> (rails mesh for the roadside, deck structure mesh, deck tops). New drivable deck strips go into
-    pave_mesh (the paving, exported as road)."""
+def build(ways, roads, index, ground, pave_mesh, deck=None, log=print, net=None):
+    """Rails in streets (trams, sidings: tracks.in_street) -> (rails mesh for the roadside, deck structure mesh,
+    deck tops). New drivable strips go into pave_mesh (the paving, exported as road)."""
     from ..mesh import Mesh
+    from . import tracks as K
     from .signage import DrawnSurface, _drawn
-    out, slabs, tops, deck_tops = Mesh(), Mesh(), Mesh(), Mesh()
+    out, slabs, deck_tops = Mesh(), Mesh(), Mesh()
+    tops = Mesh()
     drawn = _drawn(roads, index) if roads else None
     pave = DrawnSurface(None, None, meshes=[pave_mesh]) if pave_mesh is not None and not pave_mesh.is_empty() else None
-    surf = Surface(drawn, pave)
+    surf = K.Surfaces(drawn, pave)
+    net = net if net is not None else K.Network(ways, ground, surf, deck)
     m_embed = m_bed = m_deck = 0.0
-    decks, tracks = [], []
-    ends = {}
-    for _, raw, _ in _tram_ways(ways):
-        for q in (raw[0], raw[-1]):
-            k = tuple(np.round(q, 1))
-            ends[k] = ends.get(k, 0) + 1
-    for gauge, raw, on_bridge in _tram_ways(ways):
-        pts = R.resample(raw, STEP)
+    decks, lines = [], []
+    for w, q, s, H, G in net:
+        if not K.in_street(w):
+            continue
+        pts, h = net.fine(q, s, H, STEP)
         if len(pts) < 3:
             continue
-        g = np.array([ground(*p) for p in pts], dtype=object)
-        have = np.array([v is not None for v in g])
-        if have.sum() < 3:
-            continue
-        zg = np.array([float(v) if v is not None else np.nan for v in g])
-        zg = np.where(have, zg, np.interp(np.arange(len(zg)), np.flatnonzero(have), zg[have]))
+        zg = np.array([K._num(ground(*p)) for p in pts])
+        zg = np.where(np.isfinite(zg), zg, np.interp(np.linspace(0, 1, len(pts)), np.linspace(0, 1, len(G)), G))
         left = _frame(pts)
-        near = zg.copy()
-        zdeck = None
-        if on_bridge:
-            # the level of a bridge: the surface model's bridge height, else the highest surface there
-            # (side probes too: a tram between two carriageway decks)
-            top = surf.height(pts, zg + 1e4)
-            for off in (*GAP_PROBE, 4.5, 6.0, JOIN):
-                for sg in (-1.0, 1.0):
-                    t2 = surf.height(pts + left * sg * off, zg + 1e4)
-                    top = np.where(np.isnan(top) | (t2 > top), t2, top)
-            top = np.where(top > zg + BRIDGE_MIN, top, np.nan)
-            if deck is not None:
-                zs = np.array([deck(*p) for p in pts], float)
-                zdeck = _med(np.where(zs > zg + BRIDGE_MIN, zs, np.nan), 6)
-                near = np.where(np.isfinite(zdeck), zdeck, top)
-                # The surface model has holes under and beside a new bridge (it shows the ground there):
-                # a dip is filled from both sides, and a carriageway right
-                # beside it at nearly that height is the deck it shares.
-                f = np.isfinite(near)
-                if f.any():
-                    near = _nosag(near)
-                    near = np.where(np.abs(np.nan_to_num(top - near, nan=99.0)) < 2.0, top, near)
-            else:
-                near = top
-            # a bridge does not touch the ground halfway: samples without a height (a house beside it in
-            # the surface model) take the level between their neighbours. Without that the Hardbrücke's
-            # tram deck was interrupted for 14 m, its ends bent down, the rails lay on the square below.
-            fin = np.isfinite(near)
-            if fin.any():
-                near = np.interp(np.arange(len(near)), np.flatnonzero(fin), near[fin])
-                a, b = np.flatnonzero(fin)[[0, -1]]
-                # (past the last known height only where the track goes on in another piece)
-                known = np.arange(len(near))
-                known = ((known >= a) | (ends[tuple(np.round(raw[0], 1))] > 1)) \
-                    & ((known <= b) | (ends[tuple(np.round(raw[-1], 1))] > 1))
-            else:
-                near, known = zg, fin
-        zc = surf.height(pts, near)
-        street = np.isfinite(zc) & (np.abs(zc - near) < (1.5 if on_bridge else 0.8))
+        zc = surf.height(pts, h)
+        street = np.isfinite(zc) & (np.abs(zc - h) < 1.0)
         street[1:-1] |= street[:-2] & street[2:]                  # (single samples between two ribbons)
-        base = np.where(street, zc, near)
-        base = np.where(np.isfinite(base), base, zg)
-        # a bridge with no deck under the track: decks beside it give the height (between two carriageways),
-        # else the surface model's bridge
-        if on_bridge:
-            need = ~street & have
-            if need.any():
-                side_z = []
-                for off in GAP_PROBE:
-                    for sg in (-1.0, 1.0):
-                        side_z.append(surf.height(pts + left * sg * off, near))
-                side_z = np.array(side_z)
-                with np.errstate(all="ignore"), __import__("warnings").catch_warnings():
-                    __import__("warnings").simplefilter("ignore")
-                    zside = np.nanmedian(np.where(np.abs(side_z - near) < 3.0, side_z, np.nan), axis=0)
-                zraw = np.where(np.isfinite(zside), zside, np.where(known, near, np.nan))
-                zfill = _nosag(_med(zraw, 6))
-                build_deck = need & np.isfinite(zraw) & np.isfinite(zfill)
-                if build_deck.sum() >= 4:
-                    seg = build_deck[:-1] & build_deck[1:]
-                    zf = R.smooth_1d(np.where(np.isfinite(zfill), zfill, near), 3.0)
-                    decks.append((pts, left, zf, seg))
-                    _deck(tops, pts, left, zf, seg, {sd: (np.full(len(pts), DECK_W / 2), zf, None) for sd in (1.0, -1.0)})
-                    m_deck += float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1)[seg]))
-                    base = np.where(build_deck, zf, base)
-                    street = street | build_deck
-        tracks.append((pts, left, gauge, zg, base, street, have, on_bridge))
+        base = np.where(street & np.isfinite(zc), zc, h)
+        up = ~street & (h - zg > RAISED)
+        up = _runs_only(up, 8)
+        if up.any():
+            # (one deck from street to street: it reaches a little onto the surface it leaves)
+            seg = up[:-1] | up[1:]
+            decks.append((pts, left, np.where(up, h, base), seg))
+            _deck(tops, pts, left, h, seg, {sd: (np.full(len(pts), DECK_W / 2), h, None) for sd in (1.0, -1.0)})
+            m_deck += float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1)[seg]))
+        lines.append((pts, left, K.gauge_of(w), zg, base, street | up, K.is_tram(w)))
+    # sidings in a street where the survey's hard surface has a gap: asphalt under them, no ballast; short bits
+    # of a tram's own bed between two streets as well
+    strip = 0.0
+    for pts, left, gauge, zg, base, street, tram in lines:
+        own = ~street
+        for run in R._runs(own):
+            inner = run.start > 0 or run.stop < len(own)
+            if tram and not (inner and run.stop - run.start < SHORT / STEP):
+                continue
+            k = np.arange(max(run.start - 1, 0), min(run.stop + 1, len(own)))
+            z = R.smooth_1d(np.where(own[k], zg[k] + 0.05, base[k]), 3.0)
+            z[~own[k]] = base[k][~own[k]] - 0.01
+            _deck(pave_mesh, pts[k], left[k], z, np.ones(len(k) - 1, bool),
+                  {sd: (np.full(len(k), 1.5), z - 0.01, None) for sd in (1.0, -1.0)})
+            base[k] = np.where(own[k], z, base[k])
+            street[k] = True
+            strip += len(k) * STEP
+    tracks = lines
     # the decks first (every track's, so two tracks and the road beside them become one deck), then the
     # rails on top of them
     n_piers = 0
     decks = _level(decks)
+    if strip and not decks:
+        surf = K.Surfaces(drawn, DrawnSurface(None, None, meshes=[pave_mesh]))
     if decks:
         from . import bridges as B
         from . import validate as V
         below = V.Carriageways(roads or [], inset=-B.PIER_CLEAR)
         lines = B.RailIndex(B.rail_lines(ways))
-        beside = Surface(drawn, pave)
+        beside = K.Surfaces(drawn, pave)
         beside.parts.append(DrawnSurface(None, None, meshes=[tops]))
         for P, L, Z, S in decks:
             sides = _sides(P, L, Z, beside)
             _deck(pave_mesh, P, L, Z, S, sides)
             _deck(deck_tops, P, L, Z, S, sides)
             n_piers += _structure(slabs, P, L, Z, S, sides, ground, below, lines)
-        surf = Surface(drawn, DrawnSurface(None, None, meshes=[pave_mesh]))
-    for pts, left, gauge, zg, base, street, have, on_bridge in tracks:
+        surf = K.Surfaces(drawn, DrawnSurface(None, None, meshes=[pave_mesh]))
+    for pts, left, gauge, zg, base, street, _ in tracks:
         m_embed += _embed(out, pts, left, gauge, surf, base, street)
-        # own track bed where there is no street (not on bridges: those got a deck or nothing)
-        own = ~street & have & (not on_bridge)
+        own = ~street                         # own track bed where there is no street
         if own.sum() >= 3:
             zb = np.maximum(R.smooth_1d(zg, 4.0), zg - 0.08)
-            seg = own[:-1] & own[1:]
-            m_bed += _bed(out, pts, left, gauge, zb, zg, seg)
+            m_bed += _bed(out, pts, left, gauge, zb, zg, ~(street[:-1] & street[1:]))
     if m_embed or m_bed or m_deck:
         log(f"Trams: {m_embed / 1000:.1f} km in the street, {m_bed / 1000:.1f} km on own track bed, "
-            f"{m_deck / 1000:.2f} km of deck built for trams on bridges ({n_piers} piers)")
+            f"{strip / 1000:.1f} km of asphalt laid under them, {m_deck / 1000:.2f} km of deck built for trams on bridges ({n_piers} piers)")
     return out, slabs, deck_tops

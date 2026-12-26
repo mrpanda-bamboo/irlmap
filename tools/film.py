@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tour  # noqa: E402
 from irlmap import ac, network  # noqa: E402
 
-FPS = 24
+FPS = 60          # (24 looked like stuttering)
 
 
 def path(d, line):
@@ -75,13 +75,13 @@ def main(track, seconds, out, *opts):
     keep, tour.SHOTS = tour.SHOTS, tmp
     f.write_text(json.dumps(shots), encoding="utf-8")
     try:
-        tour.shoot(track, tag="film", timeout=float(o.get("timeout", 900)))
+        tour.shoot(track, tag="film", timeout=float(o.get("timeout", 3600)))
         if "stills" in o:                      # (every third second as a photo)
             Path(o["stills"]).mkdir(parents=True, exist_ok=True)
             for f_ in sorted((tmp / track / "film").glob("*.jpg"))[::3 * FPS]:
                 shutil.copy2(f_, Path(o["stills"]) / f"{track}_{Path(out).stem}_{f_.name}")
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-framerate", str(FPS), "-i", str(tmp / track / "film/f%05d.jpg"),
-                        "-vf", "scale=1920:-2:flags=lanczos", "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p",
+                        "-vf", "scale=2560:-2:flags=area", "-c:v", "libx264", "-crf", "18", "-preset", "slow", "-pix_fmt", "yuv420p",
                         "-movflags", "+faststart", "-map_metadata", "-1", str(out)], check=True)
         print(out, Path(out).stat().st_size // 1024, "KB")
     finally:

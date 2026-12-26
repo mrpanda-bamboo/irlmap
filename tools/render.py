@@ -120,6 +120,37 @@ class Renderer:
             self._tex[key] = Tex(b) if b else None
         return self._tex[key]
 
+    def facing(self, i, d):
+        """The game draws a face from its front only. (triangle to draw for a hit on i in direction d, is there one?):
+        the face itself, or the one lying in the same place the other way round."""
+        T = self.T
+        if not hasattr(self, "_twin"):
+            P = T.pos[T.idx].astype(np.float64)
+            c = np.round(P.mean(axis=1) * 50).astype(np.int64)
+            n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+            ln = np.linalg.norm(n, axis=1)
+            self._n = n = n / np.maximum(ln, 1e-12)[:, None]
+            key = (c[:, 0] * 73856093) ^ (c[:, 1] * 19349663) ^ (c[:, 2] * 83492791) ^ (np.round(ln * 200).astype(np.int64) * 2654435761)
+            o = np.argsort(key, kind="stable")
+            self._twin = np.full(len(P), -1)
+            for k in (3, 2, 1):
+                a, b = o[:-k], o[k:]
+                hit = (key[a] == key[b]) & ((n[a] * n[b]).sum(axis=1) < -0.9)
+                self._twin[a[hit]], self._twin[b[hit]] = b[hit], a[hit]
+            both = ("glass", "leaf", "tree", "railing", "wire", "grass", "hedge")
+            self._two = np.array([any(w in m[0] for w in both) for m in T.mesh])[T.of]
+        away = ((self._n[i] * d).sum(axis=1) > 0) & ~self._two[i]
+        j = np.where(away & (self._twin[i] >= 0), self._twin[i], i)
+        return j, ~away | (self._twin[i] >= 0)
+
+    def bary(self, i, p):
+        a, b, c = (self.T.pos[self.T.idx[i]][:, k].astype(np.float64) for k in range(3))
+        u, v, w = b - a, c - a, p - a
+        uu, uv, vv = (u * u).sum(axis=1), (u * v).sum(axis=1), (v * v).sum(axis=1)
+        wu, wv = (w * u).sum(axis=1), (w * v).sum(axis=1)
+        det = np.maximum(uu * vv - uv * uv, 1e-12)
+        return np.column_stack([(vv * wu - uv * wv) / det, (uu * wv - uv * wu) / det])
+
     def surface(self, tri, uvw, dist, pix):
         """Colour (n, 4) and normal of the hits."""
         T = self.T
@@ -152,7 +183,7 @@ class Renderer:
                 col[k, :3] = np.minimum(1.0, col[k, :3] + 0.3)
         return col, nr
 
-    def cast_through(self, o, d, tmax, pix, rounds=8):
+    def cast_through(self, o, d, tmax, pix, rounds=14):
         """First opaque hit of every ray: (hit, distance, colour, normal); cut-out texels are passed."""
         n = len(o)
         base, dist = np.zeros(n), np.full(n, np.inf)
@@ -165,7 +196,11 @@ class Renderer:
             left, t, i, uv = left[h], t[h], i[h], uv[h]
             if not len(left):
                 break
+            j, drawn = self.facing(i, d[left])
+            uv = np.where((j != i)[:, None], self.bary(j, o[left] + d[left] * (base[left] + t)[:, None]), uv)
+            i = j
             c, q = self.surface(i, uv, base[left] + t, pix)
+            c[~drawn, 3] = 0.0
             blend = np.array([self.T.mats[m[2]][0].blend == 1 for m in self.T.mesh])[self.T.of[i]]
             solid = np.where(blend, c[:, 3] > 0.9, c[:, 3] > 0.45)
             s = left[solid]

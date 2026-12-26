@@ -39,11 +39,11 @@ def test_one_sided_wall_gets_its_back_once():
 def test_free_paving_edge_reaches_the_ground():
     m = Mesh()
     quad(m, "pave_asphalt", [(0, 0, 1), (10, 0, 1), (10, 10, 1), (0, 10, 1)], (0, 0, 1))
-    ground = np.array([[(-20, -20, 0.4), (30, -20, 0.4), (30, 30, 0.4)], [(-20, -20, 0.4), (30, 30, 0.4), (-20, 30, 0.4)]], float)
+    ground = np.array([[(-20, -20, 0.5), (30, -20, 0.5), (30, 30, 0.5)], [(-20, -20, 0.5), (30, 30, 0.5), (-20, 30, 0.5)]], float)
     s = solid.skirts(m, [ground], log=lambda *_: None)
-    P = np.asarray(s.parts["pave_asphalt"].positions)
-    assert P[:, 2].max() == pytest.approx(1.0) and P[:, 2].min() < 0.4
-    flush = ground + [0, 0, 0.59]
+    P = np.asarray(s.parts["pave_asphalt"].positions)          # (0.6 m: still a kerb of asphalt, higher is concrete)
+    assert P[:, 2].max() == pytest.approx(1.0) and P[:, 2].min() < 0.5
+    flush = ground + [0, 0, 0.49]
     assert not solid.skirts(m, [flush], log=lambda *_: None).parts
 
 

@@ -181,12 +181,12 @@ def test_rail_bridge_gets_a_viaduct():
     ways = [Way(1, {"railway": "rail"}, np.array([[0.0, -300], [0.0, -80]])),
             Way(2, {"railway": "rail", "bridge": "yes"}, np.array([[0.0, -80], [0.0, 80]])),
             Way(3, {"railway": "rail"}, np.array([[0.0, 80], [0.0, 300]]))]
-    mesh, vm = Mesh(), Mesh()
-    on_m, via_m, piers = RW._on_bridges(mesh, ways, [], _g, None, deck=None, vmesh=vm)
-    assert on_m == 0 and via_m > 150 and piers >= 2
-    assert "rl_ballast" in vm.parts and "irl_concrete" in vm.parts and not mesh.parts
-    P, N = _parts(vm, "rl_ballast")
-    z = P.reshape(-1, 3)[:, 2]
+    vm = Mesh()
+    mesh = RW.build(ways, [], None, _g, lambda *a: None, viaducts=vm)
+    assert "rl_ballast" in vm.parts and "irl_concrete" in vm.parts and "rl_ballast" in mesh.parts
+    P = np.asarray(vm.parts["rl_ballast"].positions, float)
+    z = P[:, 2]
+    assert np.ptp(P[:, 1]) > 95                      # all of the valley
     assert z.min() > 500.0 - 0.5                     # carried at the ends' height over the valley
 
 
@@ -220,12 +220,14 @@ def test_tram_on_a_road_deck_is_embedded():
     assert np.ptp(pos[:, 1]) > 130
 
 
-def test_tram_rails_stop_where_the_deck_ends():
+def test_tram_goes_on_where_the_road_deck_ends():
+    """The rails ended in the air; now the track has a deck of its own there."""
     from irlmap.scene import tram
     ways = [Way(1, {"railway": "tram", "bridge": "yes"}, np.array([[0.0, -70], [0.0, 95]]))]
-    rails, _, _ = tram.build(ways, [], None, _g, _deck_mesh(), deck=None, log=lambda *a: None)
+    rails, slabs, _ = tram.build(ways, [], None, lambda x, y: 490.0, _deck_mesh(), deck=None, log=lambda *a: None)
     pos = np.asarray(rails.parts["rl_tram"].positions, float)
-    assert pos[:, 1].max() < 81.0 and np.abs(pos[:, 2] - 505.0).max() < 0.2
+    assert pos[:, 1].max() > 93.0 and np.abs(pos[:, 2] - 505.0).max() < 0.4
+    assert not slabs.is_empty()
 
 
 def test_tram_between_two_decks_gets_a_deck_of_its_own():

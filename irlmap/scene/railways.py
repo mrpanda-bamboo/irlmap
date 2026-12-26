@@ -1,14 +1,7 @@
-"""Railways from OSM: ballast bed with sleepers (texture) and two steel rails per track; tram rails
-flush in the street. Zürich-West's rail yard was only the aerial photo on the ground before.
-
-Tunnels of railways are left out (no tube for trains yet). Tracks on bridges (round B): a track whose
-bridge is a road deck (trams on the Rhine bridges, the Hardbruecke) lies flush on that deck as drawn;
-every other one (railway viaducts) gets its own concrete deck with ballast, parapets and piers
-(bridges.viaduct), at the height of the surface model. Where a track crosses
-a road at grade (level crossing) the ballast stops and only the rails run on, flush with the road.
-Where a track meets a road that is NOT at its level (the road in a cut, on a ramp) nothing is drawn
-there: a ballast bed lay across the road. Trams never get a ballast bed: their rails lie flush in
-the street (or in the lawn of their own track), they must not change how a car drives."""
+"""Railways from OSM in ballast: bed with sleepers (texture) and two steel rails per track. How high every track
+lies and which ones lie in ballast at all comes from tracks.py (one network); rails in streets (trams, old
+sidings) are built by tram.py. Raised tracks stand on concrete: solid while low, slab with piers above that,
+one slab for tracks side by side. In level crossings the rails lie in the road surface. Tunnels are left out."""
 
 from __future__ import annotations
 
@@ -18,11 +11,12 @@ from PIL import Image
 from .. import textures as tex
 from ..mesh import Mesh
 from . import roads as R
-from .signage import _face, surface_at
+from . import tracks
+from .signage import _face
 
 KINDS = {"rail": 1.435, "light_rail": 1.435, "narrow_gauge": 1.0, "tram": 1.0}
 BALLAST_TOP = 2.9         # width of the bed's top (sleepers 2.6 m)
-BALLAST_H = 0.30          # top above the ground at the centre
+BALLAST_H = 0.22          # top above the ground at the centre
 FOOT = 0.75               # horizontal run of each slope
 RAIL_W = 0.07
 RAIL_H = 0.16             # above the ballast top (sleeper + rail)
@@ -60,79 +54,6 @@ def _tracks(ways, trams=False):
             continue
         if t.get("bridge") not in (None, "no") or t.get("tunnel") not in (None, "no") or t.get("covered") == "yes":
             continue
-        if t.get("layer", "0") not in ("0", "") and t.get("layer", "0").lstrip("-").isdigit() and int(t["layer"]) < 0:
-            continue
-        gauge = KINDS[kind]
-        g = t.get("gauge", "")
-        if g.isdigit():
-            gauge = int(g) / 1000.0
-        yield kind, gauge, w.pts
-
-
-REACH = 25.0             # m: a bridge way is carried on this far where its ground is cut away beside the road
-REACH_LIFT = 0.8         # m the surface model stands above the ground there
-
-
-def _reach_ground(ways, ground, deck):
-    """The road under a bridge is wider than the mapped bridge way (footways, cut banks): right behind
-    the bridge the ground track dived to the street. There the bridge is carried on along the ground
-    track until the ground is up again (surface model `deck` at the bridge's own height)."""
-    if deck is None:
-        return ways
-    import copy
-
-    def is_ground(w):
-        t = w.tags
-        return t.get("bridge") in (None, "no") and t.get("tunnel") in (None, "no") and t.get("covered") != "yes"
-    ways = list(ways)
-    rail = [k for k, w in enumerate(ways) if w.tags.get("railway") in KINDS and w.tags.get("railway") != "tram"
-            and len(w.pts) > 1]
-    for k in rail:
-        if is_ground(ways[k]) or ways[k].tags.get("tunnel") not in (None, "no"):
-            continue
-        for end in (0, -1):
-            e = np.asarray(ways[k].pts[end], float)
-            for m in rail:
-                if m == k or not is_ground(ways[m]):
-                    continue
-                q = np.asarray(ways[m].pts, float)
-                turned = np.linalg.norm(q[0] - e) > 0.2
-                if np.linalg.norm(q[0] - e) > 0.2:
-                    q = q[::-1]
-                    if np.linalg.norm(q[0] - e) > 0.2:
-                        continue
-                p = R.resample(q, 1.0)
-                p = p[:int(REACH) + 3]
-                g = np.array([np.nan if v is None else float(v) for v in (ground(*x) for x in p)])
-                sm = np.asarray(deck(p[:, 0], p[:, 1]), float)
-                up = sm - g < REACH_LIFT
-                stop = next((i for i in range(len(p) - 1) if up[i] and up[i + 1]), None)
-                # (the deck's own height all the way: no train, no tree in the surface model)
-                if not stop or stop > REACH or np.abs(sm[:stop + 1] - np.median(sm[:stop + 1])).max() > 0.8:
-                    continue
-                s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
-                at = np.linalg.norm(np.diff(p[:stop + 1], axis=0), axis=1).sum()
-                if at > s[-1] - 1.0:
-                    continue
-                b, w = copy.copy(ways[k]), copy.copy(ways[m])
-                bp = np.asarray(b.pts, float)
-                add = np.vstack([q[(s > 0.01) & (s < at - 0.01)], p[stop:stop + 1]])
-                b.pts = np.vstack([add[::-1], bp]) if end == 0 else np.vstack([bp, add])
-                w.pts = np.vstack([p[stop:stop + 1], q[s > at + 0.01]])[::-1 if turned else 1]
-                ways[k], ways[m] = b, w
-                break
-    return ways
-
-
-def _bridge_tracks(ways):
-    """Tracks on bridges (not covered, not in tunnels): (kind, gauge, points)."""
-    for w in ways:
-        t = w.tags
-        kind = t.get("railway")
-        if kind not in KINDS or kind == "tram" or len(w.pts) < 2 or t.get("bridge") in (None, "no"):
-            continue
-        if t.get("tunnel") not in (None, "no") or t.get("covered") == "yes":
-            continue
         gauge = KINDS[kind]
         g = t.get("gauge", "")
         if g.isdigit():
@@ -152,8 +73,8 @@ def bridge_lines(ways):
 
 
 def heavy_lines(ways):
-    """Polylines of ground-level tracks that are not trams (their beds stay ballast, see paved)."""
-    return [np.asarray(pts, float) for kind, _, pts in _tracks(ways) if kind != "tram"]
+    """Polylines of ground-level tracks in ballast: no trams, no sidings in streets (see paved)."""
+    return [np.asarray(w.pts, float) for w in ways if tracks.usable(w) and not tracks.on_bridge(w) and not tracks.in_street(w)]
 
 
 SHELF = 1.6         # m either side of a track centre that must be level ground
@@ -264,119 +185,255 @@ def level_tracks(tiles, ways, dem, roads, log=print) -> int:
     return moved
 
 
-def build(ways, roads, index, ground, log=print, pave=None, deck=None, viaducts=None) -> Mesh:
-    """pave(xy) -> lowest paving height (inf where none): flush tram rails lie on the paving.
-    deck(x, y): the surface model (swissSURFACE3D), heights of railway viaducts. viaducts: a Mesh
-    the viaducts go into (kept apart from what is cleared under the main roads), else the result."""
-    ways = _reach_ground(ways, ground, deck)
-    mesh = Mesh()
-    total = flush = 0.0
-    n = 0
+def build(ways, roads, index, ground, log=print, pave=None, deck=None, viaducts=None, net=None) -> Mesh:
+    """Main-line, yard and siding tracks in ballast (rails in streets: scene/tram.py). net: tracks.Network with
+    the height of every track (made here from pave = DrawnSurface of the paving and deck(x, y) = the surface
+    model if not given). viaducts: a Mesh the raised tracks go into (kept apart from what is cleared under the
+    main roads), else the result."""
     from .signage import _drawn
+    mesh = Mesh()
+    vmesh = mesh if viaducts is None else viaducts
     drawn = _drawn(roads, index) if roads else None
-    pieces = []
-    for kind, gauge, raw in _tracks(ways):
-        pts = R.resample(raw, FLUSH_STEP if kind == "tram" else STEP)
-        if len(pts) < 2:
+    surf = tracks.Surfaces(drawn, pave)
+    net = net if net is not None else tracks.Network(ways, ground, surf, deck)
+    lines = []
+    for w, q, s, H, _ in net:
+        if tracks.in_street(w):
             continue
-        g = np.array([ground(*p) for p in pts], dtype=object)
-        ok = np.array([v is not None for v in g])
-        # only where there is ground (the map): the last height used to be carried on, and tracks ran
-        # up to 1.8 km beyond the edge in the air
-        cuts = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))
-        for a, b in zip(cuts[::2], cuts[1::2]):
-            if b - a >= 2:
-                pieces.append((kind, gauge, pts[a:b], np.array([float(v) for v in g[a:b]])))
-    for kind, gauge, pts, zg in pieces:
-        zs, _ = surface_at(roads, index, pts)
-        on_carriageway = np.isfinite(zs)
-        if not on_carriageway.all():   # (also just beside it: the bed is 2.9 m + slopes wide)
-            for off in (BALLAST_TOP / 2 + FOOT, -(BALLAST_TOP / 2 + FOOT)):
-                d = np.gradient(pts, axis=0)
-                d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
-                side, _ = surface_at(roads, index, pts + np.column_stack([-d[:, 1], d[:, 0]]) * off)
-                on_carriageway |= np.isfinite(side) & (np.abs(side - zg) > ON_ROAD)
-        road = np.isfinite(zs) & (np.abs(zs - zg) < ON_ROAD)
-        foreign = on_carriageway & ~road          # a road at another level: leave the track out there
-        # track height: smoothed ground (sigma 6 samples = 12 m), on roads the road itself
-        zt = R.smooth_1d(zg, 6.0)
-        zt = np.where(road, zs, np.maximum(zt, zg - 0.15))
-        # simplify the plan view only where nothing changes along the way (flush rails: never, they
-        # follow the drawn street surface point by point)
-        keep_idx = np.arange(len(pts)) if kind == "tram" else _simplify_idx(pts, zt, road | foreign)
-        pts, zt, road, zg, foreign = pts[keep_idx], zt[keep_idx], road[keep_idx], zg[keep_idx], foreign[keep_idx]
-        tram = kind == "tram"
-        d = np.gradient(pts, axis=0)
-        d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
-        left = np.column_stack([-d[:, 1], d[:, 0]])
-        s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
-        total += s[-1]
-        n += 1
-        top = zt + BALLAST_H
-        half = BALLAST_TOP / 2
-        feet = {}
-        for side in (-1.0, 1.0):
-            fp = pts + left * side * (half + FOOT)
-            fz = []
-            for k, p in enumerate(fp):
-                v = ground(*p)
-                fz.append((float(v) if v is not None else zg[k]) - 0.08)
-            feet[side] = (fp, np.array(fz))
-        flat = road | tram                        # rails flush, no bed
-        base = np.where(road, zt, zg)
-        if pave is not None and tram:
-            zp = pave(pts)
-            on_pave = ~road & np.isfinite(zp) & (np.abs(zp - zg) < 0.5)
-            base = np.where(on_pave, zp, base)
-        rail_tops, rail_bots = {}, {}
-        for side in (-1.0, 1.0):
-            sb = base
-            if flat.any() and drawn is not None:
-                # each rail on the surface as drawn at its own offset (camber, cross slope, paving):
-                # the centre-line height floated the rails up to 21 cm or buried them
-                rp = pts + left * side * (gauge / 2 + RAIL_W / 2)
-                zd = drawn.height(rp, near=base)
-                if pave is not None:
-                    zp2 = pave(rp)
-                    zd = np.where(np.isnan(zd) & np.isfinite(zp2) & (np.abs(zp2 - base) < 0.5), zp2, zd)
-                sb = np.where(flat & np.isfinite(zd) & (np.abs(zd - base) < 0.6), zd, base)
-            rail_tops[side] = np.where(flat, sb + 0.006, top + RAIL_H)
-            rail_bots[side] = np.where(flat, sb - 0.01, top + 0.02)
-        for i in range(len(pts) - 1):
-            j = i + 1
-            if foreign[i] or foreign[j]:
-                continue
-            if flat[i] or flat[j]:
-                flush += s[j] - s[i]
-            else:
-                a_l, a_r = pts[i] + left[i] * half, pts[i] - left[i] * half
-                b_l, b_r = pts[j] + left[j] * half, pts[j] - left[j] * half
-                u0, u1 = s[i] / TILE_U, s[j] / TILE_U
-                _face(mesh, "rl_ballast", [(*a_r, top[i]), (*b_r, top[j]), (*b_l, top[j]), (*a_l, top[i])],
-                      (0, 0, 1), [(u0, 1), (u1, 1), (u1, 0), (u0, 0)])
-                for side, (ea, eb) in ((1.0, (a_l, b_l)), (-1.0, (a_r, b_r))):
-                    fp, fz = feet[side]
-                    out = (*(left[i] * side), 0.6)
-                    _face(mesh, "rl_slope", [(*ea, top[i]), (*eb, top[j]), (*fp[j], fz[j]), (*fp[i], fz[i])], out,
-                          [(u0, 0), (u1, 0), (u1, 0.25), (u0, 0.25)])
-            for side in (-1.0, 1.0):
-                rail_top, rail_bot = rail_tops[side], rail_bots[side]
-                off = side * (gauge / 2 + RAIL_W / 2)
-                ci, cj = pts[i] + left[i] * off, pts[j] + left[j] * off
-                for e in (-1.0, 1.0):
-                    pa, pb = ci + left[i] * e * RAIL_W / 2, cj + left[j] * e * RAIL_W / 2
-                    _face(mesh, "rl_steel", [(*pa, rail_bot[i]), (*pb, rail_bot[j]), (*pb, rail_top[j]), (*pa, rail_top[i])],
-                          (*(left[i] * e), 0.0), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)])
-                ql, qr = ci + left[i] * RAIL_W / 2, ci - left[i] * RAIL_W / 2
-                wl, wr = cj + left[j] * RAIL_W / 2, cj - left[j] * RAIL_W / 2
-                _face(mesh, "rl_head", [(*qr, rail_top[i]), (*wr, rail_top[j]), (*wl, rail_top[j]), (*ql, rail_top[i])],
-                      (0, 0, 1), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)])
-    on_decks, via_m, n_piers = _on_bridges(mesh, ways, roads, ground, drawn, deck,
-                                           viaducts if viaducts is not None else mesh)
-    log(f"Railways: {n} tracks, {total / 1000:.1f} km ({flush / 1000:.1f} km flush in streets / level crossings)"
-        + (f"; on bridges: {on_decks / 1000:.1f} km on road decks, {via_m / 1000:.1f} km of viaduct with "
-           f"{n_piers} piers" if on_decks or via_m else ""))
+        p, h = net.fine(q, s, H, STEP)
+        lines.append(_Track(p, h, np.array([tracks._num(ground(*x)) for x in p]), tracks.gauge_of(w)))
+    for t in lines:
+        t.cross(surf)
+    _neighbours(lines)
+    from . import bridges as B
+    from . import validate as V
+    below = V.Carriageways(roads or [], inset=-B.PIER_CLEAR)
+    cw = V.Carriageways(roads or [])
+    rails = B.RailIndex(B.rail_lines(ways))
+    total = flush = raised = 0.0
+    piers = 0
+    for t in lines:
+        n_p, m = _raised(vmesh, t, ground, below, rails, cw)
+        piers += n_p
+        raised += m
+        flush += _open(mesh, t, surf, ground)
+        total += t.s[-1]
+    log(f"Railways: {len(lines)} tracks, {total / 1000:.1f} km ({flush / 1000:.1f} km flush in level crossings and on "
+        f"road decks, {raised / 1000:.1f} km raised on {piers} piers)")
     return mesh
+
+
+EASE = 12.0              # m over which rails come down to the surface of a crossing
+RAISED = 1.0             # m of rail bed over the ground from which it stands on a structure
+SOLID = 3.4              # m: lower structures are solid down to the ground
+SLAB_HALF = 2.5          # m slab edge beside the outermost track
+MERGE = 0.9              # m: closer than this to another track (a switch) only one of them has a ballast bed
+
+
+class _Track:
+    """One track: points p, rail head h, ground g; flush: rails lie in a drivable surface there."""
+
+    def __init__(self, p, h, g, gauge):
+        self.p, self.h, self.gauge = p, np.asarray(h, float).copy(), gauge
+        self.g = np.where(np.isfinite(g), g, self.h - tracks.RAIL_ABOVE)
+        self.left = tracks._left(p)
+        self.s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+        n = len(p)
+        self.flush, self.up = np.zeros(n, bool), np.zeros(n, bool)
+        self.half = {1.0: np.full(n, SLAB_HALF), -1.0: np.full(n, SLAB_HALF)}
+        self.wall = {1.0: np.ones(n, bool), -1.0: np.ones(n, bool)}
+        self.second = np.zeros(n, bool)      # another track has the ballast here (a switch)
+        self.skip = np.zeros(n, bool)
+
+    def cross(self, surf):
+        """Where a drivable surface lies under both rails: rails flush in it, the line eased onto it."""
+        z = [surf.height(self.p + self.left * sd * self.gauge / 2, self.h) for sd in (-1.0, 1.0)]
+        ok = np.isfinite(z[0]) & np.isfinite(z[1])
+        m = np.where(ok, (np.nan_to_num(z[0]) + np.nan_to_num(z[1])) / 2, np.nan)
+        on = ok & (np.abs(np.nan_to_num(m, nan=1e6) - self.h) < 0.8)
+        on[1:-1] |= on[:-2] & on[2:] & ok[1:-1]
+        self.flush = on
+        if on.any():
+            k = np.flatnonzero(on)
+            near = k[np.abs(self.s[:, None] - self.s[k][None, :]).argmin(axis=1)]
+            f = np.clip(1.0 - np.abs(self.s - self.s[near]) / EASE, 0.0, 1.0)
+            f = f * f * (3 - 2 * f)
+            self.h = self.h + f * (m[near] + 0.03 - self.h[near])
+        self.up = ~on & (self.h - tracks.RAIL_ABOVE - self.g > RAISED)
+        self.up[1:-1] |= self.up[:-2] & self.up[2:] & ~on[1:-1]
+        self.up[1:-1] &= self.up[:-2] | self.up[2:]
+
+
+def _neighbours(lines):
+    """Raised tracks side by side share one slab: each reaches to the middle between the two, parapets only
+    outside. At a switch one track keeps its ballast, the other lies in it."""
+    if not lines:
+        return
+    P = np.concatenate([t.p for t in lines])
+    own = np.concatenate([np.full(len(t.p), k) for k, t in enumerate(lines)])
+    at = np.concatenate([np.arange(len(t.p)) for t in lines])
+    H = np.concatenate([t.h for t in lines])
+    up = np.concatenate([t.up for t in lines])
+    flush = np.concatenate([t.flush for t in lines])
+    left = np.concatenate([t.left for t in lines])
+    cell = 8.0
+    cells = {}
+    for k, key in enumerate(map(tuple, np.floor(P / cell).astype(int))):
+        cells.setdefault(key, []).append(k)
+    for (cx, cy), mine in cells.items():
+        js = np.array([j for a in (-1, 0, 1) for b in (-1, 0, 1) for j in cells.get((cx + a, cy + b), ())])
+        for i in mine:
+            rel = P[js] - P[i]
+            lat = rel @ left[i]
+            along = rel[:, 0] * left[i][1] - rel[:, 1] * left[i][0]
+            ok = (own[js] != own[i]) & (np.abs(along) < STEP * 0.6) & (np.abs(H[js] - H[i]) < 1.2)
+            t, k = lines[own[i]], at[i]
+            c = ok & (np.abs(lat) < MERGE) & ~flush[js]
+            if c.any() and own[js[c]].min() < own[i]:
+                t.second[k] = True
+            if not up[i]:
+                continue
+            ok &= up[js]
+            if (ok & (np.abs(lat) < 0.15) & (own[js] < own[i])).any():
+                t.skip[k] = True
+            for side in (1.0, -1.0):
+                m = ok & (lat * side > 0.15) & (np.abs(lat) < CORRIDOR)
+                if m.any():
+                    t.half[side][k] = np.abs(lat[m]).min() / 2 + 0.01
+                    t.wall[side][k] = False
+
+
+def _raised(mesh, t, ground, below, rails, cw):
+    """Structure, ballast and rails of the raised stretches of a track. -> (piers, metres)."""
+    from . import bridges as B
+    from . import roads as R_
+    n_piers, metres = 0, 0.0
+    if t.up.sum() < 2:
+        return 0, 0.0
+    seg = t.up[:-1] & t.up[1:]
+    for run in R_._runs(seg):
+        k = slice(run.start, run.stop + 1)
+        bed = t.h[k] - RAIL_H
+        slab = bed - BALLAST_H
+        skip = t.skip[k]
+        wl, wr = t.wall[1.0][k], t.wall[-1.0][k]
+        n_p, keep = B.viaduct(mesh, t.p[k], slab, (t.half[1.0][k], t.half[-1.0][k]), ground, below, rails,
+                              walls=(wl[:-1] & wl[1:], wr[:-1] & wr[1:]), cw=cw, alone=~skip, solid=SOLID,
+                              drop=skip[:-1] & skip[1:])
+        n_piers += n_p
+        sg = np.zeros(len(t.p) - 1, bool)
+        sg[run] = keep | (skip[:-1] & skip[1:])
+        metres += float(np.diff(t.s)[sg].sum())
+        _bed(mesh, t, sg & ~(t.second[:-1] & t.second[1:]), t.h - RAIL_H,
+             {sd: (t.p + t.left * sd * (BALLAST_TOP / 2 + 0.35), t.h - RAIL_H - BALLAST_H + 0.01) for sd in (1.0, -1.0)})
+        _rail_pair(mesh, t, np.flatnonzero(sg))
+    return n_piers, metres
+
+
+def _open(mesh, t, surf, ground):
+    """Ballast on the ground and rails; in crossings the rails lie in the road surface. -> metres flush."""
+    from .tram import _embed
+    n = len(t.p)
+    up = t.up[:-1] & t.up[1:]
+    flush = t.flush[:-1] & t.flush[1:]
+    open_ = ~up & ~flush
+    top = t.h - RAIL_H
+    feet = {}
+    for sd in (1.0, -1.0):
+        fp = t.p + t.left * sd * (BALLAST_TOP / 2 + FOOT)
+        fz = np.array([tracks._num(ground(*p)) for p in fp])
+        # (a bank beside the track: the bed ends in it. It once followed the ground up a wall)
+        feet[sd] = (fp, np.clip(np.where(np.isfinite(fz), fz, t.g) - 0.08, top - 1.4, top - 0.05))
+    if open_.any():
+        change = t.flush | t.up | t.second
+        idx = _simplify_idx(t.p, t.h, change)
+        idx = np.unique(np.r_[idx, np.flatnonzero(np.diff(open_.astype(int))) + 1])
+        sub = _Sub(t, idx, feet)
+        sg = np.array([open_[a] for a in idx[:-1]], bool)
+        _bed(mesh, sub, sg & ~(sub.second[:-1] & sub.second[1:]), sub.h - RAIL_H, sub.feet)
+        _rail_pair(mesh, sub, np.flatnonzero(sg))
+    metres = 0.0
+    for run in R._runs(flush):
+        k = slice(run.start, run.stop + 1)
+        p = R.resample(t.p[k], 0.5)
+        if len(p) < 2:
+            continue
+        s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+        h = np.interp(s * (t.s[run.stop] - t.s[run.start]) / s[-1], t.s[k] - t.s[run.start], t.h[k])
+        metres += _embed(mesh, p, tracks._left(p), t.gauge, surf, h, np.ones(len(p), bool))
+    return metres
+
+
+class _Sub:
+    """The points idx of a track (straight stretches need few)."""
+
+    def __init__(self, t, idx, feet):
+        self.p, self.h, self.left, self.s, self.gauge = t.p[idx], t.h[idx], t.left[idx], t.s[idx], t.gauge
+        self.second = t.second[idx]
+        self.feet = {sd: (p[idx], z[idx]) for sd, (p, z) in feet.items()}
+
+
+def quads(mesh, mat, a, b, c, d, want, uv):
+    """Many quads a b c d ((n, 3) each) at once; want (n, 3) = the side they are seen from; uv (n, 4, 2)."""
+    n = len(a)
+    if not n:
+        return
+    P = np.stack([a, b, c, d], axis=1)
+    nn = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]) + np.cross(P[:, 2] - P[:, 0], P[:, 3] - P[:, 0])
+    ln = np.linalg.norm(nn, axis=1)
+    ok = ln > 1e-9
+    P, nn, uv, want = P[ok], nn[ok] / ln[ok, None], np.asarray(uv, float)[ok], np.broadcast_to(want, (n, 3))[ok]
+    turn = (nn * want).sum(axis=1) < 0
+    P[turn], uv[turn], nn[turn] = P[turn][:, ::-1], uv[turn][:, ::-1], -nn[turn]
+    part = mesh.part(mat)
+    base = len(part.positions)
+    part.positions += [tuple(v) for v in P.reshape(-1, 3).tolist()]
+    part.normals += [tuple(v) for v in np.repeat(nn, 4, axis=0).tolist()]
+    part.uvs += [tuple(v) for v in uv.reshape(-1, 2).tolist()]
+    k = base + 4 * np.arange(len(P))[:, None]
+    part.indices += [tuple(v) for v in np.concatenate([k + [0, 1, 2], k + [0, 2, 3]], axis=1).reshape(-1, 3).tolist()]
+
+
+def _at(p, z):
+    return np.column_stack([p, z])
+
+
+def _uv4(u0, u1, v0, v1):
+    """uv of quads (start low, end low, end high, start high): u along, v across."""
+    n = len(u0)
+    v0, v1 = np.full(n, float(v0)), np.full(n, float(v1))
+    return np.stack([np.column_stack([u0, v0]), np.column_stack([u1, v0]), np.column_stack([u1, v1]),
+                     np.column_stack([u0, v1])], axis=1)
+
+
+def _bed(mesh, t, seg, top, feet):
+    i = np.flatnonzero(seg)
+    j = i + 1
+    hb = BALLAST_TOP / 2
+    l_, r_ = t.p + t.left * hb, t.p - t.left * hb
+    u0, u1 = t.s[i] / TILE_U, t.s[j] / TILE_U
+    quads(mesh, "rl_ballast", _at(r_[i], top[i]), _at(r_[j], top[j]), _at(l_[j], top[j]), _at(l_[i], top[i]),
+          np.array([0.0, 0.0, 1.0]), _uv4(u0, u1, 1, 0))
+    for sd, e in ((1.0, l_), (-1.0, r_)):
+        fp, fz = feet[sd]
+        quads(mesh, "rl_slope", _at(e[i], top[i]), _at(e[j], top[j]), _at(fp[j], fz[j]), _at(fp[i], fz[i]),
+              np.column_stack([t.left[i] * sd, np.full(len(i), 0.6)]), _uv4(u0, u1, 0, 0.25))
+
+
+def _rail_pair(mesh, t, i):
+    """Two rails with their heads at t.h on the segments i."""
+    j = i + 1
+    n = len(i)
+    hi, lo = t.h, t.h - RAIL_H + 0.02
+    flat = np.broadcast_to(np.array([[0.0, 0.0], [1, 0], [1, 0.1], [0, 0.1]]), (n, 4, 2)).copy()
+    for sd in (-1.0, 1.0):
+        c = t.p + t.left * sd * (t.gauge / 2 + RAIL_W / 2)
+        a, b = c + t.left * RAIL_W / 2, c - t.left * RAIL_W / 2
+        for e, out in ((a, 1.0), (b, -1.0)):
+            quads(mesh, "rl_steel", _at(e[i], lo[i]), _at(e[j], lo[j]), _at(e[j], hi[j]), _at(e[i], hi[i]),
+                  np.column_stack([t.left[i] * out, np.zeros(n)]), flat)
+        quads(mesh, "rl_head", _at(b[i], hi[i]), _at(b[j], hi[j]), _at(a[j], hi[j]), _at(a[i], hi[i]),
+              np.array([0.0, 0.0, 1.0]), flat)
 
 
 def _rails(mesh, pts, left, gauge, tops, bots, seg=None):
@@ -399,223 +456,7 @@ def _rails(mesh, pts, left, gauge, tops, bots, seg=None):
                   (0, 0, 1), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)])
 
 
-ON_DECK = 0.6            # share of a bridge track's points over a drawn road deck: it runs on that deck
-VIADUCT_HALF = 2.5       # slab edge beyond the outermost track centre (parapet >= 1.5 m from its outer rail)
-VIADUCT_STEP = 2.0
-VIADUCT_WAVE = 160.0     # m: shortest height wave of a viaduct (long vertical curves)
-
-
-def _viaduct_heights(pts, zg, deck, ground_end):
-    """Ballast top along a viaduct: the surface model where it stands clearly above the terrain
-    (median across, outliers dropped), the ground track's height at both ends, smoothed."""
-    n = len(pts)
-    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
-    w = np.full(n, 1e-6)
-    d = np.interp(s, [0.0, s[-1]], ground_end)
-    if deck is not None:
-        dd = np.gradient(pts, axis=0)
-        dd /= np.maximum(np.linalg.norm(dd, axis=1, keepdims=True), 1e-9)
-        left = np.column_stack([-dd[:, 1], dd[:, 0]])
-        P3 = np.stack([pts + left * o for o in (-1.0, 0.0, 1.0)], axis=1)
-        sm = np.asarray(deck(P3[..., 0], P3[..., 1]), float)
-        top = np.nanmedian(sm, axis=1)
-        flat = (np.nanmax(sm, axis=1) - np.nanmin(sm, axis=1)) < 0.6
-        lift = top - zg
-        ok = np.isfinite(top) & flat & (lift > 1.5) & (lift < 45.0)
-        k = np.flatnonzero(ok)
-        if len(k) >= 2:
-            med = np.array([np.median(top[k[max(0, i - 2):i + 3]]) for i in range(len(k))])
-            good = k[np.abs(top[k] - med) < 0.6]
-            if len(good) >= 2:
-                d = np.interp(s, np.r_[0.0, s[good], s[-1]], np.r_[ground_end[0], top[good], ground_end[1]])
-                w[good] = 1.0
-    w[[0, -1]] = 1.0
-    d[[0, -1]] = ground_end
-    lam = (VIADUCT_WAVE / VIADUCT_STEP / (2 * np.pi)) ** 4
-    return R.whittaker(d, lam, w)
-
-
-def _runs_of(mask, min_len=2):
-    """(start, stop) of runs of True of at least min_len points."""
-    out, k, n = [], 0, len(mask)
-    while k < n:
-        if mask[k]:
-            e = k
-            while e + 1 < n and mask[e + 1]:
-                e += 1
-            if e - k + 1 >= min_len:
-                out.append((k, e + 1))
-            k = e + 1
-        else:
-            k += 1
-    return out
-
-
-def _flush_on_deck(mesh, pts, gauge, drawn, zd):
-    """Rails flush on a drawn deck (each rail at its own offset, on the level of the track's own deck:
-    nothing where that level is not under a rail). Returns metres laid."""
-    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
-    d = np.gradient(pts, axis=0)
-    d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
-    left = np.column_stack([-d[:, 1], d[:, 0]])
-    fin = np.isfinite(zd)
-    med = np.array([np.nanmedian(zd[max(0, i - 4):i + 5]) if fin[max(0, i - 4):i + 5].any() else np.nan
-                    for i in range(len(zd))])
-    good = fin & (np.abs(zd - med) < 0.3)
-    if good.sum() < 2:
-        return 0.0
-    base = np.interp(s, s[good], zd[good])
-    tops, bots = {}, {}
-    ok_side = good.copy()
-    for side in (-1.0, 1.0):
-        rp = pts + left * side * (gauge / 2 + RAIL_W / 2)
-        zr = drawn.height(rp, near=base)
-        okr = np.isfinite(zr) & (np.abs(zr - base) < 0.3)
-        ok_side &= okr
-        zr = np.where(okr, zr, base)
-        tops[side], bots[side] = zr + 0.006, zr - 0.01
-    seg = ok_side[:-1] & ok_side[1:]
-    _rails(mesh, pts, left, gauge, tops, bots, seg=seg)
-    return float(np.sum(np.diff(s)[seg]))
-
-
-CORRIDOR = 7.0           # m: tracks on bridges this close side by side share one viaduct
-CORRIDOR_SHARE = 0.6     # ... over at least this share of their length
-VIADUCT_MIN = 8.0        # m: shorter pieces off a deck get no viaduct (deck ends)
-CORRIDOR_JOIN = 20.0     # m: a track this long beside a corridor joins it there (even if it leaves it later)
-TRAM_TAIL = 40.0         # m: a tram bridge piece shorter than this next to a road deck gets no viaduct
-
-
-def _on_bridges(mesh, ways, roads, ground, drawn, deck=None, vmesh=None):
-    """Tracks on bridges. Where a drawn road deck is under the track (a tram on a road bridge): flush
-    rails on that deck, point by point (the 60 % rule of a whole way missed trams whose bridge way runs
-    on past the road deck: Basel road 316). The rest gets a viaduct: ONE per rail corridor, all parallel
-    tracks within CORRIDOR on one slab with parapets on its outer edges only (one slab per track stood
-    17 cm apart, with a parapet through the next track, round B). Returns (m on road decks, m of
-    viaduct, piers)."""
-    from . import bridges as B
-    from . import validate as V
-    vmesh = mesh if vmesh is None else vmesh
-    pieces = []
-    for kind, gauge, raw in _bridge_tracks(ways):
-        pts = R.resample(np.asarray(raw, float), FLUSH_STEP)
-        if len(pts) < 2:
-            continue
-        g = np.array([ground(*p) for p in pts], dtype=object)
-        ok = np.array([v is not None for v in g])
-        for a, b in _runs_of(ok):
-            pieces.append((kind, gauge, pts[a:b], np.array([float(v) for v in g[a:b]])))
-    if not pieces:
-        return 0.0, 0.0, 0
-    below = V.Carriageways(roads or [], inset=-B.PIER_CLEAR)
-    rails = B.RailIndex(B.rail_lines(ways))
-    on_m = via_m = 0.0
-    n_piers = 0
-    via = []
-    for kind, gauge, pts, zg in pieces:
-        zd = drawn.height(pts) if drawn is not None else np.full(len(pts), np.nan)
-        on = np.isfinite(zd) & (zd > zg - 0.5)
-        if deck is not None and kind != "tram":
-            # (a street passing UNDER the bridge is no deck: the bridge itself stands well above it. The test town's
-            # tracks lay down on the street below)
-            sm = np.asarray(deck(pts[:, 0], pts[:, 1]), float)
-            on &= ~(np.isfinite(sm) & (sm - zd > 2.5))
-        # (close single-point gaps: a sample between two ribbons of the same deck)
-        on[1:-1] |= on[:-2] & on[2:]
-        for a, b in _runs_of(on):
-            on_m += _flush_on_deck(mesh, pts[a:b], gauge, drawn, zd[a:b])
-        for a, b in _runs_of(~on):
-            seg = pts[max(0, a - 1) if a else a:b]
-            length = np.sum(np.linalg.norm(np.diff(seg, axis=0), axis=1)) if len(seg) >= 2 else 0.0
-            if length < VIADUCT_MIN:
-                continue
-            # (a tram's bridge way running on past the road deck it shares: the rails end with the deck,
-            # no stub of viaduct beyond it)
-            if kind == "tram" and on.any() and length < TRAM_TAIL and (a > 0 and on[a - 1] or b < len(on) and on[b]):
-                continue
-            p2 = R.resample(pts[a:b], VIADUCT_STEP)
-            s1 = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts[a:b], axis=0), axis=1))]
-            s2 = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(p2, axis=0), axis=1))]
-            if len(p2) < 2:
-                continue
-            z2 = np.interp(s2, s1, zg[a:b])
-            via.append((kind, gauge, p2, z2))
-    # corridors: the longest track is the axis, the tracks beside it join its slab
-    via.sort(key=lambda v: -len(v[2]))
-    used = [False] * len(via)
-    for k, (kind, gauge, A, zgA) in enumerate(via):
-        if used[k]:
-            continue
-        used[k] = True
-        zt = _viaduct_heights(A, zgA, deck, np.array([zgA[0], zgA[-1]]) + BALLAST_H)
-        sA = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(A, axis=0), axis=1))]
-        members = [(gauge, A, sA, np.zeros(len(A)), np.ones(len(A), bool))]
-        offl, offr = np.zeros(len(A)), np.zeros(len(A))
-        grown = True
-        while grown:            # (a track beside a member joins too: four tracks side by side, one slab)
-            grown = False
-            for m, (k2, g2, M, _) in enumerate(via):
-                if used[m]:
-                    continue
-                t_, dist, off = R._project_many(M, A[:-1], A[1:])
-                kk = dist.argmin(axis=1)
-                rows = np.arange(len(M))
-                dd, oo, tt = dist[rows, kk], off[rows, kk], t_[rows, kk]
-                sm = sA[kk] + tt * (sA[kk + 1] - sA[kk])
-                at_all = np.clip(np.searchsorted(sA, sm), 0, len(A) - 1)
-                reach = np.where(oo > 0, offl[at_all], offr[at_all]) + CORRIDOR
-                inside = (dd < reach) & ~((kk == 0) & (tt <= 0)) & ~((kk == len(A) - 2) & (tt >= 1))
-                if inside.mean() < CORRIDOR_SHARE:
-                    if inside.sum() * VIADUCT_STEP < CORRIDOR_JOIN:
-                        continue
-                    # (a track that runs beside the corridor for a while and then leaves it: the part
-                    # beside it joins the slab, the rest becomes a piece of its own)
-                    for a2, b2 in _runs_of(~inside):
-                        if (b2 - a2) * VIADUCT_STEP >= VIADUCT_MIN:
-                            via.append((k2, g2, M[a2:b2], via[m][3][a2:b2]))
-                            used.append(False)
-                used[m] = True
-                grown = True
-                members.append((g2, M, sm, oo, inside))
-                at = at_all[inside]
-                np.maximum.at(offl, at, np.maximum(oo[inside], 0.0))
-                np.maximum.at(offr, at, np.maximum(-oo[inside], 0.0))
-        # (no notches: the widest offset within 3 points either side)
-        offl = np.array([offl[max(0, i - 3):i + 4].max() for i in range(len(A))])
-        offr = np.array([offr[max(0, i - 3):i + 4].max() for i in range(len(A))])
-        slab = zt - BALLAST_H
-        n_p, keep = B.viaduct(vmesh, A, slab, (offl + VIADUCT_HALF, offr + VIADUCT_HALF), ground, below, rails,
-                              cw=V.Carriageways(roads or []))
-        n_piers += n_p
-        for g2, M, sm, oo, inside in members:
-            zM = np.interp(sm, sA, zt)
-            # (on the slab only where the axis segment there is built)
-            segk = np.clip(np.searchsorted(sA, sm) - 1, 0, len(keep) - 1)
-            ok = inside & keep[segk]
-            d = np.gradient(M, axis=0)
-            d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
-            left = np.column_stack([-d[:, 1], d[:, 0]])
-            s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(M, axis=0), axis=1))]
-            hb = BALLAST_TOP / 2
-            sl = zM - BALLAST_H
-            for i in range(len(M) - 1):
-                j = i + 1
-                if not (ok[i] and ok[j]):
-                    continue
-                a_l, a_r = M[i] + left[i] * hb, M[i] - left[i] * hb
-                b_l, b_r = M[j] + left[j] * hb, M[j] - left[j] * hb
-                u0, u1 = s[i] / TILE_U, s[j] / TILE_U
-                _face(vmesh, "rl_ballast", [(*a_r, zM[i]), (*b_r, zM[j]), (*b_l, zM[j]), (*a_l, zM[i])],
-                      (0, 0, 1), [(u0, 1), (u1, 1), (u1, 0), (u0, 0)])
-                for side, (ea, eb) in ((1.0, (a_l, b_l)), (-1.0, (a_r, b_r))):
-                    fa, fb = ea + left[i] * side * 0.35, eb + left[j] * side * 0.35
-                    _face(vmesh, "rl_slope", [(*ea, zM[i]), (*eb, zM[j]), (*fb, sl[j] + 0.01), (*fa, sl[i] + 0.01)],
-                          (*(left[i] * side), 0.6), [(u0, 0), (u1, 0), (u1, 0.25), (u0, 0.25)])
-            top = zM + RAIL_H
-            seg = ok[:-1] & ok[1:]
-            _rails(vmesh, M, left, g2, {1.0: top, -1.0: top}, {1.0: zM + 0.02, -1.0: zM + 0.02}, seg=seg)
-        via_m += float(np.sum(np.diff(sA)[keep]))
-    return on_m, via_m, n_piers
+CORRIDOR = 7.0           # m: raised tracks this close side by side share one slab
 
 
 def _simplify_idx(pts, z, road):
@@ -655,7 +496,7 @@ def near_tracks(ways, xy, reach=3.0):
     grid = {}
     for k, p in enumerate(np.floor(xy / cell).astype(int)):
         grid.setdefault(tuple(p), []).append(k)
-    for _kind, _gauge, raw in _tracks(ways):
+    for _kind, _gauge, raw in _tracks(ways, trams=True):
         pts = np.asarray(raw, float)
         for a, b in zip(pts[:-1], pts[1:]):
             lo = np.floor((np.minimum(a, b) - reach) / cell).astype(int)

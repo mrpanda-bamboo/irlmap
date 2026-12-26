@@ -151,8 +151,9 @@ def lines(roads, index, ground, osm=(), decks=(), on_paved=None, near_house=None
     return join(runs)
 
 
+AIR = 1.6               # m of fall under a rail: it stands on a deck's edge beam
 FENCE_FALL = 2.3        # m the ground falls within 3 m
-FENCE_REACH = 7.5       # m beyond the road edge that are looked at
+FENCE_REACH = 8.2       # m beyond the road edge that are looked at
 
 
 def guard_drops(mesh, roads, surfaces, solids, log=print) -> int:
@@ -172,7 +173,7 @@ def guard_drops(mesh, roads, surfaces, solids, log=print) -> int:
     inside, w = offs <= FENCE_REACH, 12
     runs = []
     for ri, r in enumerate(roads):
-        if r.bridge or r.tunnel or r.ring or r.z is None or r.surface != "asphalt" or len(r.pts) < 8:
+        if r.tunnel or r.ring or r.z is None or r.surface != "asphalt" or len(r.pts) < 8:
             continue
         if not (r.on_route or r.priority >= 3):
             continue
@@ -286,6 +287,14 @@ def beam(mesh, base, z, out, ground=None, taper=TAPER) -> float:
     tp = min(taper, L / 3)
     f = np.clip(np.minimum(s, L - s) / tp, 0.0, 1.0)
     f = f * f * (3 - 2 * f)
+    # over a drop (the end of a bridge deck, a ramp joining it) nothing carries an end that turns away
+    g_ = np.array([np.nan if ground is None or (v := ground(*b)) is None else float(v) for b in base])
+    air = np.isfinite(g_) & (g_ < z - AIR)
+    if air[s < tp].any():
+        f = np.where(s < L / 2, 1.0, f)
+    if air[s > L - tp].any():
+        f = np.where(s > L / 2, 1.0, f)
+    edge = z.copy()
     base = base + out * (0.5 * (1 - f))[:, None]                      # the ends turn away from the road
     z = z - (HIGH + 0.08) * (1 - f)
     d = np.gradient(base, axis=0)
@@ -305,6 +314,8 @@ def beam(mesh, base, z, out, ground=None, taper=TAPER) -> float:
         k = int(np.argmin(np.abs(s - at)))
         g = ground(*base[k]) if ground is not None else None
         foot = z[k] - 0.5 if g is None or not np.isfinite(g) else min(z[k] - 0.1, max(float(g), z[k] - 1.5) - 0.3)
+        if air[k]:
+            foot = edge[k] - 0.15                                    # (it stands on the edge beam)
         if z[k] + HIGH - 0.05 > foot + 0.1 and f[k] > 0.3:
             RS._post(mesh, "rs_metal", base[k] + out[k] * 0.09, d[k], out[k], foot, z[k] + HIGH - 0.05, 0.08)
     return L

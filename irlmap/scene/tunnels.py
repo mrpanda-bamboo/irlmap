@@ -25,6 +25,7 @@ FLANK = 8.0         # m beside the tube where the raised hill falls away
 SLOPE = 0.9         # its fall (m per m)
 MOUTH = 2.5         # m in front of a portal where the terrain in the tube's lane is cut out
 MOUTH_IN = 1.9      # m behind it (the collar on the portal covers that, COLLAR)
+COPING = 0.6        # m: the top of a portal wall in a hill
 COLLAR = 3.4        # m: the concrete collar on top of a portal runs back into the hill this far
 
 
@@ -44,7 +45,7 @@ CROWN_MIN = 4.15    # m: lowest crown under a street above (above validate.WALL_
 OVER_GAP = 0.08     # m kept between the tube (or the underpass roof) and the street surface above it
 
 
-def _headroom(r, left, over):
+def _headroom(r, left, over, pave=None):
     """Per point (crown, roof) heights above the road: the tube's crown and an underpass's roof slab stay
     under any carriageway that crosses over it (Bern Eigerplatz: the arch stood 0.7 m out of the street
     above the 5 m deep underpass)."""
@@ -53,6 +54,8 @@ def _headroom(r, left, over):
     q = np.concatenate([r.pts + left * (o * half)[:, None] for o in (-1.0, -0.5, 0.0, 0.5, 1.0)])
     zs = np.tile(r.z + 1.0, 5)
     cap = over.surface_above(q, zs).reshape(5, n).min(axis=0) - r.z - OVER_GAP
+    if pave is not None:          # (a paved square over the tube: the roof slab lay 30 cm on it, 8 m wide)
+        cap = np.minimum(cap, pave(q, np.tile(r.z, 5)).reshape(5, n).min(axis=0) - r.z - OVER_GAP)
     # smooth along the tube (no steps in the vault): the lowest cap within 3 m
     capw = np.array([cap[max(0, k - 3):k + 4].min() for k in range(n)])
     crown = np.clip(capw - 0.1, CROWN_MIN, CROWN)
@@ -91,8 +94,9 @@ def _in_street(cw, ri, xy, zlo, zhi) -> bool:
 
 
 def tunnels(roads):
+    """Real tunnels and underpasses (a way through a house is none: scene/passages.py)."""
     return [ri for ri, r in enumerate(roads) if r.tunnel and r.z is not None and len(r.pts) >= 2
-            and (r.keep is None or r.keep.any())]
+            and (r.keep is None or r.keep.any()) and not getattr(r, "passage", False)]
 
 
 def _open_ends(roads, ids):
@@ -142,9 +146,9 @@ def _inside_others(roads, ids, ri, outline):
     return inside
 
 
-def _outline(r, left, over):
+def _outline(r, left, over, pave=None):
     """(cross section per point, crown, roof, cap) of a tube: as wide as its ribbon, under the streets above."""
-    crown, roof, capw = _headroom(r, left, over)
+    crown, roof, capw = _headroom(r, left, over, pave)
     half = r.hw + WALK
     sec = _section(half)
     fl = r.flare if r.flare is not None and len(r.flare) == len(r.pts) else np.zeros(len(r.pts))
@@ -211,7 +215,22 @@ def floors(roads) -> Mesh:
     return mesh
 
 
-def structures(roads, ground, log=print) -> Mesh:
+def paving_over(tris):
+    """(xy, road z) -> height of the paving over a tube there (inf: none), from its triangles."""
+    from .. import native
+    if native.lib is None or tris is None or not len(tris):
+        return None
+    base = np.r_[np.asarray(tris)[:, 0, :2].mean(axis=0), 0.0]
+    bvh = native.Bvh((np.asarray(tris, float) - base).astype(np.float32), np.ones(len(tris), np.uint8))
+
+    def height(xy, z):
+        p = np.column_stack([xy, np.asarray(z) + CROWN_MIN + 0.2])
+        t, hit, _ = bvh.cast(p - base, (0, 0, 1), CROWN + 1.6 - CROWN_MIN)
+        return np.where(hit >= 0, p[:, 2] + t, np.inf)
+    return height
+
+
+def structures(roads, ground, log=print, pave=None) -> Mesh:
     """Tube, portals and lamps of every tunnel. ground(x, y) -> terrain height (or None)."""
     mesh = Mesh()
     ids = tunnels(roads)
@@ -226,7 +245,7 @@ def structures(roads, ground, log=print) -> Mesh:
     shapes = {}
     for ri in ids:
         d = roads[ri].dirs()
-        shapes[ri] = _outline(roads[ri], np.column_stack([-d[:, 1], d[:, 0]]), over)
+        shapes[ri] = _outline(roads[ri], np.column_stack([-d[:, 1], d[:, 0]]), over, pave)
     outline = {k: v[0] for k, v in shapes.items()}
     for ri in ids:
         r = roads[ri]
@@ -330,18 +349,22 @@ def structures(roads, ground, log=print) -> Mesh:
             # above the portal where the ground rose faster than the flat coping reached)
             os_c = np.linspace(-outer, outer, max(3, int(2 * outer / 1.0) + 1))
             capz = zr + capw[at]
+            box = getattr(r, "underpass", False)
+            depth = COLLAR if box else COPING        # (on a hill the ground itself closes up to it: hill_caps)
             rear = []
             for o in os_c:
-                g = [ground(*(c + n * o - t * k)) for k in (COLLAR - 0.6, COLLAR)]
+                g = [ground(*(c + n * o - t * k)) for k in (COLLAR - 0.6, COLLAR)] if box else []
                 g = [v for v in g if v is not None and np.isfinite(v)]
                 rear.append(min(max([top] + [v + 0.12 for v in g]), max(capz, top)))
+            if not box:
+                r.caps = {**getattr(r, "caps", {}), end: (float(top), float(outer), float(capz))}
             for k in range(len(os_c) - 1):
                 p0, p1 = c + n * os_c[k], c + n * os_c[k + 1]
-                q0, q1 = p0 - t * COLLAR, p1 - t * COLLAR
+                q0, q1 = p0 - t * depth, p1 - t * depth
                 roads_mod._face(mesh, "irl_concrete", [(*p0, top), (*p1, top), (*q1, rear[k + 1]), (*q0, rear[k])], (0, 0, 1),
                                 [(os_c[k] / 2.5, 0), (os_c[k + 1] / 2.5, 0), (os_c[k + 1] / 2.5, 1.4), (os_c[k] / 2.5, 1.4)])
             for p0, rz, sg in ((a, rear[0], -1.0), (b, rear[-1], 1.0)):       # its sides
-                q0 = p0 - t * COLLAR
+                q0 = p0 - t * depth
                 roads_mod._face(mesh, "irl_concrete", [(*p0, top - 1.5), (*q0, top - 1.5), (*q0, rz), (*p0, top)],
                                 (*(n * sg), 0.0), [(0, 0), (1.4, 0), (1.4, 0.6), (0, 0.6)])
             cb = max(top - 2.0, zr + crown[at] + 0.05)     # (the block's back hangs over the tube: never into it)
@@ -567,7 +590,7 @@ def _way_there(near, q, z) -> bool:
     return False
 
 
-def mouth_floors(tiles, roads) -> Mesh:
+def mouth_floors(tiles, roads, caps=()) -> Mesh:
     """The ground cut out at the portals comes back as a concrete floor just under the road, with walls up to the
     ground round it: beside the approach one looked through the hole under the whole world."""
     mesh = Mesh()
@@ -624,6 +647,8 @@ def mouth_floors(tiles, roads) -> Mesh:
                 continue
             if lane[a] and lane[b] and _way_there(near, (P[a, :2] + P[b, :2]) / 2, (low[a] + low[b]) / 2):
                 continue                         # (across a tube or a road that runs on: never a wall there)
+            if in_caps(caps, ((P[a, :2] + P[b, :2]) / 2)[None])[0]:
+                continue                         # (behind the portal: hill_caps closed the hill)
             q = [(*P[a, :2], low[a]), (*P[b, :2], low[b]), (*P[b, :2], P[b, 2] + 0.02), (*P[a, :2], P[a, 2] + 0.02)]
             d = P[b, :2] - P[a, :2]
             L = float(np.hypot(*d))
@@ -651,7 +676,8 @@ def clear_tubes(tiles, roads, log=print, what="ground") -> int:
     w_tall = np.array([(a, b, 24 - a - b) for a in range(25) for b in range(25 - a)], float) / 24
     cut = 0
     lines = []
-    for ri in tunnels(roads):
+    ways = [ri for ri, r in enumerate(roads) if getattr(r, "passage", False)]
+    for ri in tunnels(roads) + ways:
         r = roads[ri]
         p, z = np.asarray(r.pts, float), np.asarray(r.z, float)
         d0, d1 = p[0] - p[1], p[-1] - p[-2]
@@ -700,8 +726,204 @@ def clear_tubes(tiles, roads, log=print, what="ground") -> int:
     return cut
 
 
+CAP_BACK = 8.0      # m behind a portal that its hill is laid anew ...
+CAP_MAX = 26.0      # ... or further, until whole ground is met: up to this
+CAP_SIDE = 2.5      # m beside its walls (up to CAP_SIDE_MAX, likewise)
+CAP_SIDE_MAX = 7.0
+CAP_JUMP = 3.0      # m the ground may rise over 2 m there: more is the edge of a pit cut into the hill
+CAP_CELL = 0.5
+
+
+def hill_caps(tiles, roads, log=print):
+    """The hill above every open portal as one closed surface: from the top of the portal and its wing walls it
+    runs without a gap into the ground CAP_BACK behind and CAP_SIDE beside them (user feedback: a torn hole with
+    spikes above a portal; the ground there had been cut out for the opening and pulled down behind the walls).
+    Changes the tiles; returns (skirt Mesh, [(c, t, n, o0, o1)] rectangles)."""
+    from .. import native
+    from . import validate
+    mesh, rects = Mesh(), []
+    if native.lib is None:
+        return mesh, rects
+    by = {(t.i, t.j): t for t in tiles}
+    for ri in tunnels(roads):
+        r = roads[ri]
+        caps = getattr(r, "caps", None)
+        if not caps:
+            continue
+        d = r.dirs()
+        for end, (top, outer, capz) in caps.items():
+            at, sgn = (0, -1.0) if end == 0 else (len(r.pts) - 1, 1.0)
+            c, t, n, zr = r.pts[at], d[at] * sgn, np.array([-d[at][1], d[at][0]]), float(r.z[at])
+            walls = []                   # (offset, top) of the walls the ground starts at
+            for side in (-1.0, 1.0):
+                w = getattr(r, "wings", {}).get((end, side))
+                if w is not None:
+                    walls += [(side * o, z) for o, z in zip(*w) if o > outer]
+            walls += [(o, top) for o in np.arange(-outer, outer + 0.01, 0.5)] + [(outer, top)]
+            walls = np.array(sorted(walls))
+            o0, o1 = walls[0, 0] - CAP_SIDE, walls[-1, 0] + CAP_SIDE
+            # how far the ground was torn open (an area surveyed as street runs into the tube, and the ground over it
+            # had gone down with it): a cap that ended inside that pit left a slit in the hill
+            deep, (o0, o1) = _whole_ground(tiles, c, t, n, o0, o1)
+            deep = min(deep, max(CAP_BACK, 0.5 * float(np.hypot(*np.diff(r.pts, axis=0).T).sum())))
+            no, nd = int(np.ceil((o1 - o0) / CAP_CELL)) + 1, int(round(deep / CAP_CELL)) + 1
+            os_, ds = np.linspace(o0, o1, no), np.linspace(0.0, deep, nd)
+            O, D = np.meshgrid(os_, ds, indexing="ij")
+            XY = c + O[..., None] * n - D[..., None] * t
+            lo, hi = XY.reshape(-1, 2).min(axis=0) - 3, XY.reshape(-1, 2).max(axis=0) + 3
+            near = [tl for tl in tiles if (tl.i * 128 < hi[0]) and ((tl.i + 1) * 128 > lo[0])
+                    and (tl.j * 128 < hi[1]) and ((tl.j + 1) * 128 > lo[1])]
+            T, gone = [], []
+            for tl in near:
+                P = np.asarray(tl.positions, float)
+                I = np.asarray(tl.indices).reshape(-1, 3)
+                q = P[I].mean(axis=1)[:, :2] - c
+                o, back = q @ n, -(q @ t)
+                m = (o > o0 + 0.6) & (o < o1 - 0.6) & (back > -0.1) & (back < deep - 0.9)
+                gone.append((tl, m))
+                T.append(P[I[~m]])
+            T = np.concatenate(T) if T else np.zeros((0, 3, 3))
+            if not len(T):
+                continue
+            q0 = np.array([*c, 0.0])
+            bvh = native.Bvh(T - q0)
+
+            def ground(p):
+                h, hit, _ = bvh.cast(np.column_stack([p - c, np.full(len(p), 2000.0)]), (0, 0, -1), 4000.0)
+                return np.where(hit >= 0, 2000.0 - h, np.nan)
+            z = np.full((no, nd), np.nan)
+            z[:, -1] = ground(XY[:, -1])
+            z[0], z[-1] = ground(XY[0]), ground(XY[-1])
+            on = (os_ >= walls[0, 0] - 0.01) & (os_ <= walls[-1, 0] + 0.01)
+            z[on, 0] = np.interp(os_[on], walls[:, 0], walls[:, 1]) - 0.02
+            fixed = np.isfinite(z)
+            if not fixed[:, -1].any():
+                continue
+            start = np.nanmedian(z)
+            z = np.where(fixed, z, start)
+            for _ in range(600):         # (a soap film between the walls and the ground round it)
+                q = np.pad(z, 1, mode="edge")
+                z = np.where(fixed, z, (q[2:, 1:-1] + q[:-2, 1:-1] + q[1:-1, 2:] + q[1:-1, :-2]) / 4)
+            flat = XY.reshape(-1, 2)
+            zz = z.reshape(-1).copy()
+            # over the tube at least COVER, but never up into a street above
+            tt, dist, _ = roads_mod._project_many(flat, r.pts[:-1], r.pts[1:])
+            k = dist.argmin(axis=1)
+            i = np.arange(len(flat))
+            fl = float(np.max(r.flare)) if r.flare is not None else 0.0
+            tube = dist[i, k] < r.hw + fl + WALK + 0.3
+            need = r.z[k] + np.clip(tt[i, k], 0, 1) * (r.z[k + 1] - r.z[k]) + min(CROWN, capz - zr) + 0.05
+            zz = np.where(tube & (D.reshape(-1) > 0.4), np.maximum(zz, need), zz)
+            above = [k for k in validate.drivable(roads) if k != ri and not roads[k].tunnel and not roads[k].bridge
+                     and (roads[k].pts.min(axis=0) - 8 < hi).all() and (roads[k].pts.max(axis=0) + 8 > lo).all()]
+            above = [k for k in above if _over_portal(roads[k], c, zr)]
+            if above:
+                zz = np.minimum(zz, validate._zcap(roads, np.column_stack([flat, zz]), 0.3, 0.06, which=above))
+            z = zz.reshape(no, nd)
+            for tl, m in gone:
+                if m.any():
+                    tl.indices = np.asarray(tl.indices).reshape(-1, 3)[~m]
+            gx, gy = np.gradient(z, os_, ds)
+            N = -gx[..., None] * n + gy[..., None] * t
+            N = np.concatenate([N, np.ones((no, nd, 1))], axis=2).reshape(-1, 3)
+            N /= np.linalg.norm(N, axis=1)[:, None]
+            V = np.column_stack([flat, z.reshape(-1)])
+            g = np.arange(no * nd).reshape(no, nd)
+            a, b, e, f = g[:-1, :-1].ravel(), g[1:, :-1].ravel(), g[1:, 1:].ravel(), g[:-1, 1:].ravel()
+            tri = np.concatenate([np.column_stack([a, b, e]), np.column_stack([a, e, f])])
+            nz = np.cross(V[tri[:, 1]] - V[tri[:, 0]], V[tri[:, 2]] - V[tri[:, 0]])[:, 2]
+            tri[nz < 0] = tri[nz < 0][:, ::-1]
+            mid = V[tri].mean(axis=1)
+            key = np.floor(mid[:, :2] / 128).astype(int)
+            for ij in np.unique(key, axis=0):
+                tl = by.get(tuple(ij))
+                if tl is None:
+                    continue
+                mine = tri[(key == ij).all(axis=1)]
+                used, back = np.unique(mine, return_inverse=True)
+                base = len(tl.positions)
+                uv = np.column_stack([(V[used, 0] - ij[0] * 128) / 128, 1.0 - (V[used, 1] - ij[1] * 128) / 128])
+                tl.positions = np.concatenate([tl.positions, V[used].astype(tl.positions.dtype)])
+                tl.normals = np.concatenate([tl.normals, N[used].astype(tl.normals.dtype)])
+                tl.uvs = np.concatenate([tl.uvs, uv.astype(tl.uvs.dtype)])
+                tl.indices = np.concatenate([np.asarray(tl.indices).reshape(-1, 3), (back.reshape(-1, 3) + base)])
+            # its rim goes down into the ground (never into the tube)
+            rim = [(g[k, 0], g[k + 1, 0], t) for k in range(no - 1) if not (on[k] and on[k + 1])]
+            rim += [(g[k, -1], g[k + 1, -1], -t) for k in range(no - 1)]
+            rim += [(g[k0, k], g[k0, k + 1], sg * n) for k0, sg in ((0, -1.0), (no - 1, 1.0)) for k in range(nd - 1)]
+            for i0, i1, out in rim:
+                p, q = V[i0], V[i1]
+                low = [max(v[2] - 2.0, need[i_]) if tube[i_] else (zr - 0.5 if out is t else v[2] - 2.0)
+                       for v, i_ in ((p, i0), (q, i1))]
+                if p[2] - low[0] < 0.02 and q[2] - low[1] < 0.02:
+                    continue
+                L = float(np.hypot(*(q - p)[:2]))
+                roads_mod._face(mesh, "irl_concrete", [(*p[:2], low[0]), (*q[:2], low[1]), tuple(q), tuple(p)], (*out, 0.0),
+                                [(0, low[0] / 2.5), (L / 2.5, low[1] / 2.5), (L / 2.5, q[2] / 2.5), (0, p[2] / 2.5)])
+            rects.append((c, t, n, o0, o1, deep))
+    if rects:
+        log(f"Tunnels: the hill closed over {len(rects)} portals")
+    return mesh, rects
+
+
+def _whole_ground(tiles, c, t, n, o0, o1):
+    """(m behind a portal, (left, right) offset) from where the ground is closed again and without a jump."""
+    from .. import native
+    lo = c - CAP_MAX - max(abs(o0), abs(o1)) - 10
+    hi = c + CAP_MAX + max(abs(o0), abs(o1)) + 10
+    T = []
+    for tl in tiles:
+        if tl.i * 128 < hi[0] and (tl.i + 1) * 128 > lo[0] and tl.j * 128 < hi[1] and (tl.j + 1) * 128 > lo[1]:
+            T.append(np.asarray(tl.positions, float)[np.asarray(tl.indices).reshape(-1, 3)])
+    if not T:
+        return CAP_BACK, (o0, o1)
+    bvh = native.Bvh(np.concatenate(T) - np.array([*c, 0.0]))
+
+    def ground(o, d):
+        p = np.multiply.outer(o, n) - np.multiply.outer(d, t)
+        h, hit, _ = bvh.cast(np.column_stack([p, np.full(len(p), 2000.0)]), (0, 0, -1), 4000.0)
+        return np.where(hit >= 0, 2000.0 - h, np.nan)
+
+    def whole(rows):
+        z = np.array(rows)
+        return bool(np.isfinite(z).all() and (np.ptp(z, axis=0) < CAP_JUMP).all()
+                    and (np.abs(np.diff(z[0])) < CAP_JUMP / 2).all())
+    back = np.arange(CAP_BACK, CAP_MAX + 0.1, 1.0)
+    os_ = np.arange(o0, o1 + 0.01, 0.5)
+    ok = [whole([ground(os_, np.full(len(os_), d + e)) for e in (0.0, -0.9, 1.0)]) for d in back]
+    deep = float(back[ok.index(True)]) if True in ok else CAP_BACK
+    ds = np.arange(1.0, deep + 0.01, 0.5)
+    ends = []
+    for o, sg in ((o0, -1.0), (o1, 1.0)):
+        side = np.arange(0.0, CAP_SIDE_MAX - CAP_SIDE + 0.1, 0.5)
+        ok = [whole([ground(np.full(len(ds), o + sg * (e + f)), ds) for f in (0.0, -0.6, 1.0)]) for e in side]
+        ends.append(o + sg * float(side[ok.index(True)]) if True in ok else o)
+    return deep, tuple(ends)
+
+
+def _over_portal(o, c, zr) -> bool:
+    """Does road o run well above the portal's road here?"""
+    k = int(np.hypot(*(o.pts - c).T).argmin())
+    return float(o.z[k]) > zr + 3.5
+
+
+def on_caps(rects, xy) -> np.ndarray:
+    """in_caps with the rim: the row on top of the portal belongs to the hill too."""
+    return in_caps([(c + t * 0.06, t, n, o0 - 0.03, o1 + 0.03, deep + 0.1) for c, t, n, o0, o1, deep in rects], xy)
+
+
+def in_caps(rects, xy, back=None) -> np.ndarray:
+    out = np.zeros(len(xy), bool)
+    for c, t, n, o0, o1, deep in rects:
+        q = np.asarray(xy, float) - c
+        o, d = q @ n, -(q @ t)
+        out |= (o > o0) & (o < o1) & (d > 0.0) & (d < (deep if back is None else back))
+    return out
+
+
 WING_MAX = 30.0     # m beyond the portal wall that a wing wall may run along the hill's face
 WING_STEP = 0.8     # ground this far above the road beside a portal makes a wing
+WING_BURIED = 2.0   # m: ground this high above the road in front of the wing plane: the wing would be inside the hill
 WING_BACK = 1.6     # m behind the wing plane where the terrain is lowered too (the wing is a block that deep)
 
 
@@ -740,6 +962,12 @@ def portal_wings(tiles, roads, log=print) -> int:
                     gs = [ground(*(c + n * side * o - t * k)) for k in (0.6, 1.5, 2.5)]
                     gs = [g for g in gs if g is not None]
                     g = max(gs) if gs else None
+                    # the portal lies in a cutting: the hill stands as high in front of the wing as behind it. A wing
+                    # there is buried, and clearing the ground before it dug a trench 10 m deep across the slope
+                    # (user feedback: the hole above a tunnel)
+                    front = [ground(*(c + n * side * o + t * k)) for k in (3.0, 4.0)]
+                    if min((f for f in front if f is not None), default=zr) - zr > WING_BURIED:
+                        break
                     # the wing (a block WING_BACK deep) ends where a street runs: Bern Schwellenmattstrasse /
                     # Eigerplatz, the wings ran 15 m along the bank through the street beside the portal
                     blk = np.array([c + n * side * (o + e) - t * k for k in (0.0, 0.9, WING_BACK + 0.15)

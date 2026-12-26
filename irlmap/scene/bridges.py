@@ -94,7 +94,7 @@ def rail_lines(ways):
     """(polyline, clearance) of every ground-level railway / tram track (piers keep off them)."""
     from . import railways
     out = []
-    for kind, gauge, pts in railways._tracks(ways):
+    for kind, gauge, pts in railways._tracks(ways, trams=True):       # (without trams piers stood in their tracks)
         out.append((np.asarray(pts, float), TRAM_CLEAR if kind == "tram" else RAIL_CLEAR))
     return out
 
@@ -198,6 +198,21 @@ def _shapes(hw, stone=False):
     return out
 
 
+def _columns(below, rails, c, t, n, hw, g, top, ha):
+    """Single columns wherever there is room across a wide deck: tram tracks and lanes run lengthwise under some
+    decks, where neither a wall nor the usual pair of columns finds a place. None if nothing carries it."""
+    free = [o for o in np.linspace(-0.85, 0.85, 13) * hw if _free(below, rails, c, t, n, [(o, ha, 0.55)], g, top)]
+    if not free:
+        return None
+    pick = [free[0]]
+    for o in free[1:]:
+        if o - pick[-1] >= max(3.0, 0.7 * hw):
+            pick.append(o)
+    if len(pick) == 1 and abs(pick[0]) > 0.45 * hw:
+        return None
+    return [(float(o), ha, 0.55) for o in pick]
+
+
 def _free(below, rails, c, t, n, cols, g, top):
     for off, ha, hc in cols:
         q = _rect_samples(c + n * off, t, n, ha, hc)
@@ -240,10 +255,12 @@ def plan_piers(run, ground, below, rails, span=None, along=PIER_ALONG):
                 if _free(below, rails, run.P[i], run.d[i], n_, cols, g[i], top[i]):
                     hit = cols
                     break
+            if hit is None and not run.stone and run.hw[i] > 3.0:
+                hit = _columns(below, rails, run.P[i], run.d[i], n_, run.hw[i], g[i], top[i], along / 2)
             if hit is not None:
                 out.append((i, hit))
                 break
-    return sorted(out)
+    return sorted(out, key=lambda v: v[0])
 
 
 # -- build ---------------------------------------------------------------------------------------
@@ -532,7 +549,7 @@ def build(roads, ground, index=None, rails=None, log=None, beside=None, steel=No
                 e0, e1 = r.pts[i] + side * left[i] * (r.hw + fl[i] - 0.1), r.pts[i + 1] + side * left[i + 1] * (r.hw + fl[i + 1] - 0.1)
                 f0, f1 = r.pts[i] + side * left[i] * wj[a_], r.pts[i + 1] + side * left[i + 1] * wj[b_]
                 ze0, ze1 = (float(r.cross_z(np.array([k]), np.array([[side * r.hw]]))[0, 0]) - 0.015 for k in (i, i + 1))
-                _quad(mesh, pmat, [(*e0, ze0), (*e1, ze1), (*f1, zj[b_] - 0.015), (*f0, zj[a_] - 0.015)], (0, 0, 1),
+                _quad(mesh, "pave_asphalt", [(*e0, ze0), (*e1, ze1), (*f1, zj[b_] - 0.015), (*f0, zj[a_] - 0.015)], (0, 0, 1),
                       [(s[i] / 4, 0), (s[i + 1] / 4, 0), (s[i + 1] / 4, 0.4), (s[i] / 4, 0.4)])
             blocked[side] = _no_stubs(blocked[side])
         rank = R._key(roads, ri)
@@ -713,14 +730,15 @@ class _Line:
 
 
 def viaduct(mesh, P, Z, half, ground, below, rails, walls=(True, True), mat="irl_concrete", cw=None,
-            alone=None):
+            alone=None, solid=0.0, drop=None):
     """Concrete deck of a railway corridor on a bridge: slab with its top at Z (n,) and half widths
     half = (left, right) (scalars or per point), DECK deep, parapets on the sides `walls` (left, right; each
     a bool or one per segment),
     piers that keep off roads and tracks below (plan_piers), abutments at the ends that stand above the
     ground. cw (validate.Carriageways): slab segments whose slab or parapet would stand in a carriageway
     (WALL_LOW .. WALL_HEAD over it: a viaduct end coming down onto a street) are left out. alone: per point, False
-    where another deck carries it (no pier, no abutment there). Returns
+    where another deck carries it (no pier, no abutment there). solid: where the slab lies less than this over the
+    ground it is closed down to it. drop: segments another slab already covers. Returns
     (number of piers, per segment: built)."""
     from . import validate as V
     P, Z = np.asarray(P, float), np.asarray(Z, float)
@@ -732,7 +750,8 @@ def viaduct(mesh, P, Z, half, ground, below, rails, walls=(True, True), mat="irl
     left = np.column_stack([-run.d[:, 1], run.d[:, 0]])
     s = run.s
     bot = Z - R.DECK
-    keep = np.ones(len(P) - 1, bool)
+    keep = np.ones(len(P) - 1, bool) if drop is None else ~np.asarray(drop, bool)
+    run.g = _ground_of(ground, P)
     walls = [np.broadcast_to(np.asarray(w, bool), (len(P) - 1,)) for w in walls]
     alone = np.ones(len(P), bool) if alone is None else np.asarray(alone, bool)
     if cw is not None and cw:
@@ -748,6 +767,22 @@ def viaduct(mesh, P, Z, half, ground, below, rails, walls=(True, True), mat="irl
             zhi = np.full(len(q), max(Z[i], Z[j]) + VIADUCT_WALL)
             if cw.hits(q, zlo, zhi).any():
                 keep[i] = False
+    if solid:
+        low = np.isfinite(run.g) & (Z - run.g < solid)
+        if below is not None and low.any():       # (never closed over a street that passes under it)
+            for sg in (-1.0, 0.0, 1.0):
+                q = P + left * (sg * np.where(sg > 0, hl, hr))[:, None]
+                low &= ~below.hits(q, run.g - 1.0, bot)
+        bot = np.where(low, np.minimum(bot, run.g - 0.4), bot)
+        for i in np.flatnonzero(low[:-1] != low[1:]):      # the face where the solid part ends
+            k_ = i if low[i] else i + 1
+            if not (keep[max(k_ - 1, 0)] or keep[min(k_, len(keep) - 1)]):
+                continue
+            t_ = run.d[k_] * (1.0 if low[i] else -1.0)
+            e_, f_ = P[k_] + left[k_] * hl[k_], P[k_] - left[k_] * hr[k_]
+            _quad(mesh, mat, [(*e_, bot[k_]), (*f_, bot[k_]), (*f_, Z[k_]), (*e_, Z[k_])], (*t_, 0.0),
+                  [(0, 0), (1, 0), (1, 1), (0, 1)])
+            bot[i + 1 if low[i] else i] = Z[i + 1 if low[i] else i] - R.DECK
     for i in range(len(P) - 1):
         if not keep[i]:
             continue
@@ -769,7 +804,6 @@ def viaduct(mesh, P, Z, half, ground, below, rails, walls=(True, True), mat="irl
                       [(s[i] / 2, 0), (s[j] / 2, 0), (s[j] / 2, 0.3), (s[i] / 2, 0.3)])
                 _quad(mesh, mat, [(*f_i, top_i), (*f_j, top_j), (*e_j, top_j), (*e_i, top_i)], (0, 0, 1),
                       [(s[i] / 2, 0), (s[j] / 2, 0), (s[j] / 2, 0.1), (s[i] / 2, 0.1)])
-    run.g = _ground_of(ground, P)
     long_ = run.length > LONG_LEN and np.isfinite(run.g).any() and np.nanmedian(Z - run.g) > LONG_H
     run.span = SPAN_LONG if long_ else SPAN
     built = np.r_[keep, False] | np.r_[False, keep]

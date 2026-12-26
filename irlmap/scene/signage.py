@@ -422,17 +422,20 @@ def _plane_residual(pts, z):
     return float(np.abs(A @ coef - z).max())
 
 
-def _paint_quad(mesh, mat, roads, index, corners, sub=3, across=2):
+def _paint_quad(mesh, mat, roads, index, corners, sub=3, across=2, level=None):
     """A painted quad (4 xy corners: a b along one end, d c the other) laid on the road meshes as
-    drawn, subdivided along its length and across it (it follows the crown and the junction laying)."""
+    drawn, subdivided along its length and across it (it follows the crown and the junction laying).
+    level: height of the road it belongs to (the stop line of a street under a bridge lay across the bridge)."""
     a, b, c, d = (np.asarray(p, float) for p in corners)
     sub = max(sub, int(np.ceil(np.linalg.norm(d - a) / 1.0)))
     across = max(across, int(np.ceil(np.linalg.norm(b - a) / 1.0)))
     grid = np.array([[(a + (d - a) * k / sub) * (1 - j / across) + (b + (c - b) * k / sub) * (j / across)
                       for j in range(across + 1)] for k in range(sub + 1)])
     pts = grid.reshape(-1, 2)
-    z2, _ = surface_at(roads, index, pts)
+    z2 = np.full(len(pts), float(level)) if level is not None else surface_at(roads, index, pts)[0]
     z = _laid(roads, index, pts, z2)
+    if level is not None and not (np.abs(z - level) < 1.5).all():
+        return False
     fin = np.isfinite(z)
     # (a plane may "explain" points on two levels: half of a quad on a deck, half on the street below
     # gave a steep plane and paint hanging half way between them; road surfaces are never that steep)
@@ -512,7 +515,7 @@ def _zebras(mesh, roads, index, ground, nodes, out=None):
             o0 = start + j * 1.0
             a = c + left * o0 - d * ln / 2
             q = [a, a + left * ZEBRA_BAR, a + left * ZEBRA_BAR + d * ln, a + d * ln]
-            ok |= _paint_quad(mesh, "rs_paint_yellow", roads, index, q, sub=2)
+            ok |= _paint_quad(mesh, "rs_paint_yellow", roads, index, q, sub=2, level=r.z[si] + (r.z[si + 1] - r.z[si]) * t)
         if ok:
             n += 1
             if out is not None:
@@ -641,14 +644,14 @@ def _giveway(mesh, roads, index, ground, nodes, out=None):
         base = p - left * (r.hw - 0.3)
         if stop:
             q = [base, base + left * span, base + left * span - d * 0.5, base - d * 0.5]
-            _paint_quad(mesh, "rs_paint", roads, index, q, sub=1)
+            _paint_quad(mesh, "rs_paint", roads, index, q, sub=1, level=r.z[i])
         else:
             k = max(int((span + 0.5) // 1.0), 1)     # whole dashes, centred across the span
             first = (span - (k - 0.5)) / 2
             for s0 in first + np.arange(k) * 1.0:
                 s1 = min(s0 + 0.5, span)
                 a, b = base + left * s0, base + left * s1
-                _paint_quad(mesh, "rs_paint", roads, index, [a, b, b - d * 0.3, a - d * 0.3], sub=1)
+                _paint_quad(mesh, "rs_paint", roads, index, [a, b, b - d * 0.3, a - d * 0.3], sub=1, level=r.z[i])
         sp = p - left * (r.hw + 0.9) - d * 2.0
         sign_post(mesh, roads, index, ground, sp, -d, ["stop" if stop else "give_way"])
         if out is not None:
@@ -900,7 +903,8 @@ def _signals(mesh, roads, index, ground, nodes, rng, zebras=()):
                 span = (2 * r.hw - 0.6) if r.oneway else (r.hw - 0.3)
                 base = c - left * (r.hw - 0.3) - dd * _stop_back(c, dd, zebras)
                 _paint_quad(mesh, "rs_paint", roads, index,
-                            [base, base + left * span, base + left * span - dd * 0.4, base - dd * 0.4], sub=1)
+                            [base, base + left * span, base + left * span - dd * 0.4, base - dd * 0.4], sub=1,
+                            level=r.z[si] + (r.z[si + 1] - r.z[si]) * t)
                 mid = base + left * (span / 2)
                 stops.append([round(float(mid[0]), 2), round(float(mid[1]), 2), round(float(dd[0]), 4),
                               round(float(dd[1]), 4), str(j), grp])
