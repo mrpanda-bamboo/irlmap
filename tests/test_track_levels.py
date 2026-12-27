@@ -86,3 +86,16 @@ def test_ways_through_and_roof_edges_stay_open():
     deep = _wall(-1.0, 9.0)
     closed.feet_down({(0, 0): (deep, np.zeros(2))}, GROUND, lambda q: np.zeros(len(q), bool), lambda *_: None)
     assert _low(deep) == (-1.0, 2)
+
+
+def test_deck_is_widened_where_a_track_runs_at_its_edge():
+    from irlmap.scene import tram
+
+    class Deck:                      # a deck 10 m wide, 6 m up
+        def height(self, q, near=None):
+            return np.where(np.abs(q[:, 1]) < 5, 6.0, np.nan)
+    for n in (5, 200):               # (a piece shorter than the easing as well)
+        left = np.tile([0.0, 1.0], (n, 1))
+        for y, want in ((4.0, True), (0.0, False)):
+            pts = np.column_stack([np.arange(n) * 0.5, np.full(n, y)])
+            assert tram._at_edge(pts, left, np.full(n, 6.0), np.ones(n, bool), Deck()).all() == want

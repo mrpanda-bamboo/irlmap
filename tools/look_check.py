@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from trackray import DRIVE, ROAD, SEEN, WALL, Track  # noqa: E402
 
 STEEP = 0.14           # slope of a rail nobody would believe (trams climb 0.08)
+TWIST = 0.5            # cross tilt of a rail strip that looks torn
 COST = {"rail steep": 1.0, "rail ends": 0.4, "on rails": 1.0, "mast on rails": 1.0, "pole in lane": 1.5, "wire through": 0.7,
         "loose block": 0.7}
 
@@ -69,7 +70,13 @@ def check(T: Track) -> dict:
     out = {}
     tram, head = has("rltram"), has("rlhead") & (nz > 0.5)
     rail = tram | head
-    slope = np.sqrt(np.maximum(1 - nz ** 2, 0)) / np.maximum(nz, 1e-6)
+    # the climb along the rail (longest edge); a strip 7 cm wide on cambered asphalt is no climb, only a real twist counts
+    tilt = np.sqrt(np.maximum(1 - nz ** 2, 0)) / np.maximum(nz, 1e-6)
+    ed = np.roll(V, -1, axis=1) - V
+    run = np.linalg.norm(ed[:, :, :2], axis=2)
+    far = np.argmax(run, axis=1)
+    r = np.arange(len(V))
+    slope = np.where(tilt > TWIST, tilt, np.abs(ed[r, far, 2]) / np.maximum(run[r, far], 1e-6))
     c = V.mean(axis=1)
     out["rail steep"] = c[(tram | has("rlhead")) & (slope > STEEP) & (tram | (nz > 0.5))]
     # rail points every ~1.5 m: ends, and what stands on them
@@ -84,7 +91,8 @@ def check(T: Track) -> dict:
         nm = np.where(bad, of[np.maximum(hit, 0)], "")
         wagon = np.char.startswith(nm, "1WALL_rw") | np.char.startswith(nm, "rw")
         mast = np.char.find(nm, "mast") >= 0
-        out["on rails"] = pts[bad & ~wagon & ~mast]
+        edge = np.char.startswith(nm, "1WALL_bwslab_irl_concrete")      # (the blocks that close a road at the map's edge)
+        out["on rails"] = pts[bad & ~wagon & ~mast & ~edge]
         # masts beside the axis
         m = has("1WALL_catmast")
         if m.any():

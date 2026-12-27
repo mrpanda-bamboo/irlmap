@@ -102,7 +102,7 @@ def _quad(mesh, mat, pts, want, uv):
     R._face(mesh, mat, pts, want, uv)
 
 
-def box(mesh, mat, c, t, n, ha, hc, z0, z1, top=False):
+def box(mesh, mat, c, t, n, ha, hc, z0, z1, top=False, bottom=False):
     """A box: centre c (2,), axis t along / n across (unit, 2), half sizes ha / hc, from z0 to z1."""
     c, t, n = (np.asarray(v, float) for v in (c, t, n))
     corners = [c - t * ha - n * hc, c + t * ha - n * hc, c + t * ha + n * hc, c - t * ha + n * hc]
@@ -114,6 +114,8 @@ def box(mesh, mat, c, t, n, ha, hc, z0, z1, top=False):
               [(0, z0 / 4), (w / 4, z0 / 4), (w / 4, (z0 + h) / 4), (0, (z0 + h) / 4)])
     if top:
         _quad(mesh, mat, [(*p, z1) for p in corners], (0, 0, 1), [(0, 0), (1, 0), (1, 1), (0, 1)])
+    if bottom:                  # (hangs in the air: without it one looks into it, and wires pass through)
+        _quad(mesh, mat, [(*p, z0) for p in corners], (0, 0, -1), [(0, 0), (1, 0), (1, 1), (0, 1)])
 
 
 def _rect_samples(c, t, n, ha, hc, k=3):
@@ -455,7 +457,7 @@ def build(roads, ground, index=None, rails=None, log=None, beside=None, steel=No
                 hcap = min(max(hcap, 0.8 * run.hw[i]), run.hw[i] + R.SKIRT)
                 q = _rect_samples(c, t, nn, CAP_ALONG / 2, hcap)
                 if not below.hits(q, pt, top).any():
-                    box(mesh, pm, c, t, nn, CAP_ALONG / 2, hcap, pt, top)
+                    box(mesh, pm, c, t, nn, CAP_ALONG / 2, hcap, pt, top, bottom=True)
                 else:
                     for off, ha, hc in cols:
                         box(mesh, pm, c + nn * off, t, nn, ha, hc, pt, top)

@@ -31,7 +31,7 @@ def _track(y, x0=0, x1=200, z=0.0, tram=True):
     return T
 
 
-def _stop(tracks, at, drive=(), rings=(), ground=lambda x, y: 0.0, z=0.0):
+def _stop(tracks, at, drive=(), rings=(), ground=lambda x, y: 0.0, z=0.0, roofs=()):
     signage._POLES.clear()
     grid = RI._Grid(16.0)
     for T in tracks:
@@ -39,7 +39,7 @@ def _stop(tracks, at, drive=(), rings=(), ground=lambda x, y: 0.0, z=0.0):
             grid.add(T.pts[i], (T.pts[i], T.dir[i], T.z[i], True, T.tram))
     space = overhead.Space(list(drive) or [_slab(-900, -890, 0, 1, 0)], [])
     node = [(1, {"railway": "tram_stop"}, np.array(at, float))]
-    return stops.build(node, tracks, grid, space, ground, RI._Houses(rings), log=lambda *a: None)
+    return stops.build(node, tracks, grid, space, ground, RI._Houses(rings), log=lambda *a: None, roofs=roofs)
 
 
 def _pos(m, mat):
@@ -58,6 +58,15 @@ def test_platform_beside_the_track_on_the_outer_side():
     assert "bw_glass" in kit.parts and "rs_sign" in signs.parts
     # it stands on the ground all round
     assert _pos(kit, "sw_curb")[:, 2].min() < -0.1
+
+
+@needs_native
+def test_platform_lies_under_the_surveyed_roof():
+    roof = [(112, 1.8), (126, 1.8), (126, 4.6), (112, 4.6)]
+    kit, _ = _stop([_track(0)], (100, 0), roofs=[roof])
+    top = _pos(kit, "sw_walk")
+    assert top[:, 1].min() > 0 and top[:, 0].min() < 112 and top[:, 0].max() > 126
+    assert "bw_glass" not in kit.parts                                # (no second roof)
 
 
 @needs_native
@@ -107,6 +116,11 @@ def test_walls_only_where_they_have_a_reason():
     step = lambda x, y: 1.0 if y > 0 and x < 21 else 0.0
     got = barriers._with_reason(p, z, "retaining_wall", step, None)
     assert len(got) == 1 and got[0][0][:, 0].max() <= 22
+
+    class Even:              # the terrain has a step, the square built over it has none
+        def height(self, q, near=None):
+            return np.zeros(len(q))
+    assert not barriers._with_reason(p, z, "wall", step, every, paving=Even())
 
 
 def test_wall_ends_before_the_rails():

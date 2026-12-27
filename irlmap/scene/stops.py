@@ -25,6 +25,8 @@ WIDTHS = (3.2, 2.6, 2.0, 1.6)
 SHELTER_W = 2.0          # m: narrower platforms get no shelter
 RAMP = 2.5               # m ramp at either end
 APART = 45.0             # m: stop positions of one track nearer than this are one stop
+ROOF_ALONG = 35.0       # m along the track from the stop to its roof
+ROOF_OFF = 3.5          # m from the axis to the near edge of a roof over a platform
 LEVEL = 0.8              # m the surface may differ from the rail
 
 
@@ -174,8 +176,30 @@ def _kerb_stop(mesh, signs, G, P, d, z, u, side):
     return 1
 
 
-def build(nodes, tracks, grid, space, ground, houses, log=print):
-    """(mesh, signs) of all tram stops. tracks, grid: railinfra's built tracks."""
+def _under_roof(T, i, roofs):
+    """The surveyed roof of this stop: (track point beside its middle, side), or None. Where it stands is where people
+    wait: a platform laid out from the stop's node alone ended up beside its own roof."""
+    best = None
+    n = np.array([-T.dir[i][1], T.dir[i][0]])
+    for r in roofs:
+        c = r.mean(axis=0)
+        k = int(np.argmin(np.hypot(*(T.pts - c).T)))
+        if np.hypot(*(T.pts[k] - T.pts[i])) > ROOF_ALONG or not (T.rail[k] and T.good[k]):
+            continue
+        n = np.array([-T.dir[k][1], T.dir[k][0]])
+        off = (r - T.pts[k]) @ n
+        sg = 1.0 if off.mean() > 0 else -1.0
+        near = float((off * sg).min())
+        if not 0.3 < near < ROOF_OFF or np.ptp((r - T.pts[k]) @ T.dir[k]) < 3.0:
+            continue
+        if best is None or near < best[0]:
+            best = (near, k, sg)
+    return None if best is None else best[1:]
+
+
+def build(nodes, tracks, grid, space, ground, houses, log=print, roofs=()):
+    """(mesh, signs) of all tram stops. tracks, grid: railinfra's built tracks. roofs: outlines of open roofs."""
+    roofs = [np.asarray(r, float)[:, :2] for r in roofs if len(r) >= 3]
     mesh, signs = Mesh(), Mesh()
     G = _Ground(space, ground, houses, grid)
     trams = [T for T in tracks if T.tram]
@@ -205,7 +229,8 @@ def build(nodes, tracks, grid, space, ground, houses, log=print):
             c, dd = T.pts[i], T.dir[i]
             if any(np.hypot(*(c - q)) < APART and abs((c - q) @ np.array([-e[1], e[0]])) < 1.5 for q, e in done):
                 continue
-            line = _along(T, i)
+            roof = _under_roof(T, i, roofs)
+            line = _along(T, i if roof is None else roof[0])
             if line is None:
                 continue
             P, d, z, u = line
@@ -214,6 +239,8 @@ def build(nodes, tracks, grid, space, ground, houses, log=print):
                 abs(q[2] - T.z[i]) < 1.0 and 1.8 < (q[0] - c) @ n * sg < 5.5 and abs((q[0] - c) @ dd) < 1.5
                 for q in grid.near(c, 7.0))]
             sides = [sg for sg in (-1.0, 1.0) if sg not in other] or [-1.0, 1.0]
+            if roof is not None:
+                sides = [roof[1]]
             done.append((c, dd))
             fits = [(f, sg) for sg in sides if (f := _fit(G, P, d, z, u, sg)) is not None]
             if fits:
@@ -226,7 +253,7 @@ def build(nodes, tracks, grid, space, ground, houses, log=print):
                     S._claim(P[sl][k] + nn[k] * (EDGE + min(w * 0.5, 1.4)))
                 m = (b - a) // 2
                 zt = float(tb[m])
-                if w >= SHELTER_W:
+                if w >= SHELTER_W and roof is None:
                     B.hut(mesh, P[sl][m] + nn[m] * (EDGE + w - 1.35), d[sl][m], nn[m], zt - 0.05, zt, depth=1.25)
                 k = min(m + 4, b - a - 3)
                 _sign(mesh, signs, P[sl][k] + nn[k] * (EDGE + w - 0.3), d[sl][k], float(tb[k]))

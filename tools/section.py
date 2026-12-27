@@ -74,6 +74,10 @@ def main():
         if kw.get("snap"):
             import pickle
             keep = OUT / f"{Path(req_file).stem}.roads.pkl"
+            src = [Path(pipeline.__file__).parent / p for p in ("sources/osm.py", "scene/roads.py")]
+            newer = [p.name for p in src if keep.exists() and p.stat().st_mtime > keep.stat().st_mtime]
+            if newer:
+                log(f"NOTE: {keep.name} is older than {', '.join(newer)}: delete it if the change matters for the roads or map data")
             if not keep.exists():
                 got = pipeline.road_stage(whole.get("r") or pipeline._region_for(req, log, pipeline.Progress(None, None)) and whole["r"],
                                           pipeline._region_for(req, log, pipeline.Progress(None, None))[1], log, pipeline.Progress(None, None))

@@ -486,14 +486,20 @@ def _off_rails(p, z, rails, room=2.2):
     return _split(p, z, np.hypot(*(p[:, None] - t[None]).transpose(2, 0, 1)).min(axis=1) > room)
 
 
-def _with_reason(p, z, kind, ground, paved_at, beside=1.6, step=0.45):
+def _with_reason(p, z, kind, ground, paved_at, beside=1.6, step=0.45, paving=None):
     """A mapped wall stands where it holds up ground or bounds a garden. On an even paved square a line in the map is
-    mostly the edge of a stair or a ramp the model does not have: walls crossed each other round a bus stop."""
+    mostly the edge of a stair or a ramp the model does not have: walls crossed each other round a bus stop.
+    paving: the drawn paving (.height(points, near)): what counts is the square as built, not the terrain under it."""
     d = np.gradient(p, axis=0)
     d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
     n = np.column_stack([-d[:, 1], d[:, 0]]) * beside
     a, b = p + n, p - n
-    dz = np.abs(_ground(ground, a) - _ground(ground, b))
+    za, zb = _ground(ground, a), _ground(ground, b)
+    if paving is not None:
+        for q, zq in ((a, za), (b, zb)):
+            top = np.asarray(paving.height(q, near=np.nan_to_num(zq)), float)
+            zq[np.isfinite(top)] = top[np.isfinite(top)]
+    dz = np.abs(za - zb)
     ok = ~(dz < step)
     if kind == "wall":
         both = np.zeros(len(p), bool) if paved_at is None else paved_at(*a.T) & paved_at(*b.T)
@@ -509,7 +515,7 @@ def _with_reason(p, z, kind, ground, paved_at, beside=1.6, step=0.45):
 
 
 def build(ways, nodes, roads, index, ground, log=print, areas=(), pumps=None, houses=None, roofs3d=None, built_walls=None,
-          paved_at=None):
+          paved_at=None, paving=None):
     """pumps: optional list that receives (x, y, z) of every fuel pump built. houses: building
     footprints (petrol station canopies keep clear of them)."""
     from . import validate
@@ -535,7 +541,7 @@ def build(ways, nodes, roads, index, ground, log=print, areas=(), pumps=None, ho
                 continue
             pieces = [q for p, z in _off_decks(p0, z0, decks, hb) for q in _off_rails(p, z, rails)]
             if b in ("wall", "retaining_wall"):
-                pieces = [q for p, z in pieces for q in _with_reason(p, z, b, ground, paved_at)]
+                pieces = [q for p, z in pieces for q in _with_reason(p, z, b, ground, paved_at, paving=paving)]
             if b in ("wall", "retaining_wall"):
                 pieces = [q for p, z in pieces for q in _beside_walls(p, z, built_walls)]
             for p, z in pieces:

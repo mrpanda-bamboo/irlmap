@@ -505,7 +505,7 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
                if len(r) >= 3 and np.ptp(np.asarray(r)[:, 2]) < 0.3]
     roadside.extend(barriers_mod.build(data.ways, data.nodes, roads, index, ground_at, log, areas=data.areas,
                                        pumps=pumps, houses=houses, roofs3d=roofs3d,
-                                       built_walls=ramps.triangles(edge_walls), paved_at=paved.at))
+                                       built_walls=ramps.triangles(edge_walls), paved_at=paved.at, paving=pave_drawn))
     report.cleared += validate.clear_mesh(roadside, roads, margin=-0.05, gap=0.02,
                                           skip=("rs_island", "rs_paint", "rl_steel", "rl_head", "rl_tram", "bw_wall", "bw_hedge",
                                                 "bw_fence", "bw_glass", "bw_hydrant"))

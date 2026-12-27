@@ -27,6 +27,7 @@ STRIP = 0.24             # m: width of each rail's band
 LIFT = 0.025             # m above the drawn surface (1.2 cm lost the depth test against the road from 20 m on)
 CLIMB = 0.12             # steepest rail in a street
 FOLLOW = 0.8             # m: a surface further from the line is another level
+FALL = 0.09              # steepest cross fall of a rail band
 TILT = 0.10              # m a rail may lie over or under the line of its track (cross fall)
 BED_EASE = 8.0           # m over which rails come up from the street onto their own bed
 BED_TOP = 2.4            # m: own track bed
@@ -34,6 +35,7 @@ BED_H = 0.12
 BED_FOOT = 0.5
 RAIL_H = 0.14            # m rail head above the bed
 FREE_HALF = 1.9          # m: half width of a deck of its own
+EDGE_ROOM = 1.75        # m from the axis of a track on a bridge to its parapet
 PAIR = 7.0               # m between the axes of two tracks on one deck
 
 
@@ -104,6 +106,13 @@ def _embed(mesh, pts, left, gauge, surf, base, ok):
         Z = np.full((n, len(cols)), np.nan)
         Z[k] = surf.height(grid[k].reshape(-1, 2), np.repeat(line[k], len(cols))).reshape(len(k), len(cols))
         Z = np.where(np.isfinite(Z), np.clip(Z, line[:, None] - TILT, line[:, None] + TILT), line[:, None])
+        # each cross-section of the band is a straight line, as steep as a street's cross fall at most and never under
+        # the surface: over a bent asphalt edge the 24 cm band was twisted like a ribbon
+        fall = np.clip((Z[:, -1] - Z[:, 0]) / STRIP, -FALL, FALL)
+        for run in R._runs(ok):
+            fall[run] = R.smooth_1d(fall[run], 3.0)
+        even = fall[:, None] * cols[None, :]
+        Z = even + (Z - even).max(axis=1, keepdims=True)
         for i in range(n - 1):
             if not (ok[i] and ok[i + 1]):
                 continue
@@ -202,6 +211,23 @@ def _deck(pave_mesh, pts, left, zd, seg, sides):
                   (0, 0, 1), [(q[0] / 4, q[1] / 4) for q in (pts[i], pts[j], e_j, e_i)])
 
 
+def _at_edge(pts, left, base, on_deck, surf):
+    """Points of a track on a road bridge whose carriageway ends less than EDGE_ROOM beside the axis: the deck gets
+    wider there (the parapet stood on the rail)."""
+    if not on_deck.any():
+        return on_deck
+    near = np.zeros(len(pts), bool)
+    for side in (EDGE_ROOM, -EDGE_ROOM):
+        z = surf.height(pts + left * side, base)
+        near |= ~(np.abs(z - base) < 0.6)
+    near &= on_deck
+    n = int(8.0 / STEP)                       # (no bay shorter than the tram: eased in over 8 m on both sides)
+    c = np.r_[0, np.cumsum(near)]
+    i = np.arange(len(near))
+    wide = c[np.minimum(i + n + 1, len(near))] - c[np.maximum(i - n, 0)] > 0
+    return wide & on_deck
+
+
 def _raised(h, z, zg):
     """Which points of a tram line need a deck of their own: h the line, z the street there (NaN none), zg ground.
     -> (street, up). A line that climbs from a square to a bridge has its deck from where it leaves the square
@@ -238,7 +264,7 @@ def build(ways, roads, index, ground, pave_mesh, deck=None, log=print, net=None,
     surf = K.Surfaces(drawn, pave)
     net = net if net is not None else K.Network(ways, ground, surf, deck)
     m_embed = m_bed = m_deck = 0.0
-    decks, lines = [], []
+    decks, lines, wider = [], [], []
     for w, q, s, H, G in net:
         if not K.in_street(w):
             continue
@@ -262,6 +288,10 @@ def build(ways, roads, index, ground, pave_mesh, deck=None, log=print, net=None,
             seg = up[:-1] | up[1:]
             decks.append((pts, left, base, seg))
             m_deck += float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1)[seg]))
+        if K.is_tram(w):
+            wide = _at_edge(pts, left, base, street & (base - zg > RAISED), surf)
+            if wide.any():
+                wider.append((pts, left, base, wide[:-1] & wide[1:]))
         lines.append((pts, left, K.gauge_of(w), zg, base, street | up, K.is_tram(w)))
     # sidings in a street where the survey's hard surface has a gap: asphalt under them, no ballast; short bits
     # of a tram's own bed between two streets as well
@@ -285,7 +315,7 @@ def build(ways, roads, index, ground, pave_mesh, deck=None, log=print, net=None,
     from . import decks as D
     from . import validate as V
     strips = [D.Strip(P, Z, FREE_HALF, FREE_HALF, kind="tram", rank=-1.0, style=("concrete", "concrete"), seg=S)
-              for P, L, Z, S in _level(decks)]
+              for P, L, Z, S in _level(decks) + wider]
     F = D.Field(D.road_strips(roads or []) + strips)
     m2 = 0.0
     if F.n:

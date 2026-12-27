@@ -816,7 +816,12 @@ def build(ways, areas, rail_meshes, roads, index, ground, rings, dsm=None, log=p
             (trams if it[4] else heavy).add(it[0], it)
     n_plat = _platforms(mesh, ways, areas, grid, roads, index, ground)
     from . import stops            # (before the poles: they keep off the platforms)
-    kit, plates = stops.build(nodes, tracks, grid, S.SPACE, ground, houses, log)
+    from .buildings import open_roof
+    canopies = [np.asarray(o, float)[:, :2] for a in areas if "building" in a.tags and open_roof(a) for o in a.outers if len(o) >= 3]
+    mid = np.array([r.mean(axis=0) for r in canopies]).reshape(-1, 2)
+    solid = [r for r in rings if len(r) >= 3 and not (
+        len(mid) and np.hypot(*(mid - np.asarray(r, float)[:, :2].mean(axis=0)).T).min() < 0.6)]
+    kit, plates = stops.build(nodes, tracks, grid, S.SPACE, ground, _Houses(solid), log, roofs=canopies)
     mesh.extend(kit)
     if signs is not None:
         signs.extend(plates)
