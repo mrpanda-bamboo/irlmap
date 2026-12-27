@@ -449,8 +449,10 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
                             canopies=[a.outers[0] for a in data.areas if "building" in a.tags and a.outers
                                       and buildings_mod.open_roof(a) and len(a.outers[0]) >= 3],
                             squares=getattr(dem, "squares", ()))
+    from .scene import squares as squares_mod
+    photo = dict(ortho)          # (the preview picture keeps the roofs)
+    squares_mod.floors(ortho, rings, log)
     if getattr(dem, "squares", None):
-        from .scene import squares as squares_mod
         squares_mod.paint(ortho, dem.squares, log)
     before = {mat: np.asarray(part.positions, float) for mat, part in paved.mesh.parts.items()}
     report.cleared += validate.clear_mesh(paved.mesh, roads, margin=0.3, gap=0.02)
@@ -628,7 +630,7 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     # both nominal carriageways: added after the wall rule, which measures the uncut widths
     bridges.extend(roads_mod.level_walls(roads))
     scene = Scene(req.title, f"{desc} · real-world data · irlmap", region, roads, tiles, ortho, chunks, bridges, trees,
-                  spawn, route, route_len, _preview(region, ortho, roads, route), credits,
+                  spawn, route, route_len, _preview(region, photo, roads, route), credits,
                   time.strftime("%Y-%m-%d %H:%M"), report.as_dict(), req.as_dict(), _simplify(route_coords),
                   paved.mesh, roadside, far, signs, traffic, place_names, _slots(roads, spawn))
     scene.water = water.mesh() if water.ok else None

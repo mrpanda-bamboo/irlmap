@@ -245,6 +245,9 @@ def _raised(h, z, zg):
     # (a deck high above the track is not its street: a gap in the paving under the main bridge let the tram bridge
     #  fall onto the river bank for 3 m)
     over = h - np.where(np.isfinite(z) & (np.nan_to_num(z) < h + 1.2), np.minimum(np.nan_to_num(z), h), zg)
+    # (the last metre before a bridge already hangs over the slope below its end)
+    for e in (0, -1):
+        high[e] |= not street[e] and over[e] > 0.4
     up = high.copy()
     for run in R._runs(high):
         for i in range(run.start - 1, -1, -1):

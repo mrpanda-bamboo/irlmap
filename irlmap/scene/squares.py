@@ -157,3 +157,44 @@ def paint(ortho: dict, squares, log=print) -> int:
     if done:
         log(f"Squares: {done} levelled, paved, gravel in the middle")
     return done
+
+
+def floors(ortho: dict, rings, log=print) -> int:
+    """The ground under houses as a plain grey floor. The aerial photo shows the roof there: through a passage or an
+    arcade one saw roofs and gardens lying on the floor inside (user feedback). In place; returns tiles."""
+    from PIL import Image, ImageDraw
+
+    from ..sources import imagery
+    from . import paved as P
+    cells: dict = {}
+    for r in rings:
+        r = np.asarray(r, float)[:, :2]
+        if len(r) < 3:
+            continue
+        a, b = np.floor((r.min(axis=0) - 2) / P.TILE).astype(int), np.floor((r.max(axis=0) + 2) / P.TILE).astype(int)
+        for i in range(a[0], b[0] + 1):
+            for j in range(a[1], b[1] + 1):
+                cells.setdefault((i, j), []).append(r)
+    done = 0
+    for (i, j), rs in cells.items():
+        img = ortho.get((i, j))
+        if img is None:
+            continue
+        w = img.width
+        pad = int(round(w * imagery.PAD))
+        k = (w - 2 * pad) / P.TILE
+        m = Image.new("L", (w, w), 0)
+        d = ImageDraw.Draw(m)
+        for r in rs:
+            d.polygon([(pad + (x - i * P.TILE) * k, w - pad - (y - j * P.TILE) * k) for x, y in r.tolist()], fill=255)
+        on = np.asarray(m) > 0
+        if not on.any():
+            continue
+        a = np.asarray(img.convert("RGB")).copy()
+        rng = np.random.default_rng((i * 73856093 ^ j * 19349663) & 0xFFFFFFFF)
+        a[on] = np.clip(rng.normal(92, 7, int(on.sum())), 60, 125).astype(np.uint8)[:, None]
+        ortho[(i, j)] = Image.fromarray(a)
+        done += 1
+    if done:
+        log(f"Buildings: plain floor under houses on {done} tiles")
+    return done

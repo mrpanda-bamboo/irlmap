@@ -312,8 +312,9 @@ class Network:
             up = (H > zg + 1.0) & ~flat
             if up.any():
                 z = surf.height(g.P[up], H[up])
-                k = np.flatnonzero(up)[np.isfinite(z) & (np.abs(z - H[up]) < 1.2)]
-                d[k], w[k] = z[np.isfinite(z) & (np.abs(z - H[up]) < 1.2)], 5.0
+                # (raised itself: a quay a metre under a tram bridge pulled the bridge down onto the bank)
+                ok = np.isfinite(z) & (np.abs(z - H[up]) < 1.2) & ((z > zg[up] + 0.6) | (np.abs(z - H[up]) < 0.4))
+                d[np.flatnonzero(up)[ok]], w[np.flatnonzero(up)[ok]] = z[ok], 5.0
         self.H = self._no_humps(np.where(dark, H, np.maximum(H, zg - 0.3)), tram)
         self.bridge = bridge
 

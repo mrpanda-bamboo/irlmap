@@ -112,6 +112,14 @@ def test_tram_bridge_under_a_high_deck_does_not_fall_to_the_ground():
     assert up.all() and not street.any()
 
 
+def test_approach_does_not_dip_at_the_bridge_end():
+    from irlmap.scene import tram
+    h, zg = np.full(30, 404.5), np.full(30, 404.5)
+    zg[-1] = 402.4
+    street, up = tram._raised(h, np.full(30, np.nan), zg)
+    assert up[-1] and not up[:-1].any()
+
+
 def test_tram_cuts_into_a_bank():
     from irlmap.scene import tram
     assert np.allclose(tram._bare(np.array([5.0, 5.0, 5.0]), np.array([5.3, 6.5, 4.0])), [5.0, 5.8, 4.05])

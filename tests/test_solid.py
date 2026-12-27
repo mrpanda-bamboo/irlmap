@@ -177,3 +177,14 @@ def test_way_between_two_streets_of_an_area(tmp_path):
     assert abs(via["length"] - c["length"]) < 3 and len(via["via_ll"]) == 1      # a point on the way changes nothing
     course.reset_course(tmp_path)
     assert not course.read_course(tmp_path)["set"] and _line(tmp_path)[:, 1].max() < -100
+
+
+def test_ground_under_a_house_is_a_plain_floor():
+    from PIL import Image
+    from irlmap.scene import paved, squares
+    img = Image.fromarray(np.full((256, 256, 3), (40, 160, 40), np.uint8))
+    ortho = {(0, 0): img}
+    T = paved.TILE
+    assert squares.floors(ortho, [np.array([(T / 4, T / 4), (T / 2, T / 4), (T / 2, T / 2), (T / 4, T / 2)])], log=lambda *a: None) == 1
+    a = np.asarray(ortho[(0, 0)]).astype(int)
+    assert abs(a[160, 96, 0] - a[160, 96, 1]) < 2 and tuple(a[60, 200]) == (40, 160, 40)
