@@ -365,6 +365,54 @@ end
 local WHEELS = { [0] = 'WHEEL_LF', 'WHEEL_RF', 'WHEEL_LR', 'WHEEL_RR' }
 local SPIN = vec3(1, 0, 0)
 
+-- The rims of the locked axle are turned here, in the detailed model only: in the models for farther away the wheel's
+-- pieces do not sit around its axis, so they flew around the car (user feedback). Each piece keeps its own matrix and
+-- is only turned when its middle lies on the axis; far away it gets that matrix back.
+local RIM_FAR = 35
+local TRUE_AXIS = 0.06     -- m a piece's middle may lie off the axis
+
+local function rims(idx, st, w)
+  if st.rims[w] then return st.rims[w] end
+  local out = { a = 0 }
+  local hubs = ac.findNodes('carRoot:' .. idx):findNodes(WHEELS[w])
+  local ch = hubs:size() > 0 and hubs:at(1):getChildren() or nil
+  for i = 1, ch and ch:size() or 0 do
+    local c = ch:at(i)
+    local lo, hi = c:findMeshes('?'):getLocalAABB()
+    local m = c:getTransformationRaw()
+    if m and lo and hi then
+      local mid = (lo + hi) * 0.5
+      if math.abs(mid.y) < TRUE_AXIS and math.abs(mid.z) < TRUE_AXIS then
+        out[#out + 1] = { ref = c, mat = mat4x4.identity():set(m) }
+      end
+    end
+  end
+  st.rims[w] = out
+  return out
+end
+
+local function restRims(st)
+  for _, rs in pairs(st.rims or {}) do
+    for _, r in ipairs(rs) do r.ref:getTransformationRaw():set(r.mat) end
+  end
+  st.rims = nil
+end
+
+local function turnRim(idx, st, w, angle)
+  local car = ac.getCar(idx)
+  if car.activeLOD ~= 0 or car.distanceToCamera > RIM_FAR then
+    if st.rims then restRims(st) end
+    return
+  end
+  st.rims = st.rims or {}
+  local rs = rims(idx, st, w)
+  rs.a = (rs.a + angle) % (2 * math.pi)
+  for _, r in ipairs(rs) do
+    r.ref:getTransformationRaw():set(r.mat)
+    r.ref:rotate(SPIN, rs.a)
+  end
+end
+
 local function drive(idx, st, dt)
   local L = lanes[st.lane]
   local vt, hold = target(idx, st, dt)
@@ -388,9 +436,7 @@ local function drive(idx, st, dt)
     local want = st.v / (wh.tyreRadius > 0.1 and wh.tyreRadius or 0.32)
     physics.setWheelAngularVelocity(idx, w, want)
     if want > 3 and math.abs(wh.angularSpeed) < want * 0.3 then
-      st.rims = st.rims or {}
-      st.rims[w] = st.rims[w] or ac.findNodes('carRoot:' .. idx):findNodes(WHEELS[w]):getChildren()
-      st.rims[w]:rotate(SPIN, want * dt)
+      turnRim(idx, st, w, want * dt)
     end
   end
   -- front wheels follow the curvature of the lane a few metres ahead, turned gently

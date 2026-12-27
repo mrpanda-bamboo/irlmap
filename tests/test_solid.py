@@ -115,7 +115,18 @@ def _line(tmp_path):
     b = (tmp_path / "data" / "ideal_line.ai").read_bytes()
     n = struct.unpack_from("<4i", b)[1]
     assert len(b) == 16 + n * 92 + 8
-    return np.frombuffer(b, "<f4", n * 5, 16).reshape(n, 5)
+    P = np.frombuffer(b, "<f4", n * 5, 16).reshape(n, 5)
+    s = np.linalg.norm(np.diff(P[:, :3], axis=0), axis=1)
+    assert s.max() < 8 and np.allclose(np.cumsum(s), P[1:, 3] - P[0, 3], atol=0.05 * P[-1, 3])
+    assert np.linalg.norm(P[-1, :3] - P[0, :3]) < 150
+    return P
+
+
+def _seen(P):
+    """The part of the line above the ground; the way back from the finish to the start lies below it."""
+    k = int(np.argmax(P[:, 1] < P[0, 1] - 1)) or len(P)
+    assert (P[k:, 1] < P[0, 1]).all() and P[k:, 1].min() < -400
+    return P[:k]
 
 
 def test_area_has_no_ideal_line_until_start_and_finish(tmp_path):
@@ -124,7 +135,7 @@ def test_area_has_no_ideal_line_until_start_and_finish(tmp_path):
     assert _line(tmp_path)[:, 1].max() < -100                       # far below the ground
     at = lambda i: course.to_wgs84(road, road["pts"][i])            # noqa: E731
     c = course.set_course(tmp_path, at(350), at(100))               # on through the first point of the lap
-    L = _line(tmp_path)
+    L = _seen(_line(tmp_path))
     assert len(L) == 151 and c["length"] == pytest.approx(L[-1, 3], rel=0.03)
     assert np.allclose(L[0, :3], road["pts"][350], atol=0.2) and np.allclose(L[-1, :3], road["pts"][100], atol=0.2)
 
@@ -132,10 +143,10 @@ def test_area_has_no_ideal_line_until_start_and_finish(tmp_path):
 def test_road_track_line_whole_cut_and_turned(tmp_path):
     road = _track(tmp_path, False)
     course.reset_course(tmp_path)
-    assert not (tmp_path / "data" / "ideal_line.ai").exists()       # the whole route: the game's own line
+    assert len(_line(tmp_path)) == 400                              # the whole route, closed here
     at = lambda i: course.to_wgs84(road, road["pts"][i])            # noqa: E731
     course.set_course(tmp_path, at(300), at(100))
-    L = _line(tmp_path)
+    L = _seen(_line(tmp_path))
     assert len(L) == 201 and np.allclose(L[0, :3], road["pts"][300], atol=0.2)
 
 
@@ -155,12 +166,14 @@ def test_way_between_two_streets_of_an_area(tmp_path):
     ll = lambda x, y: tuple(float(v) for v in fr.to_wgs84(x, y))    # noqa: E731
     c = course.set_course(tmp_path, ll(20, 1), ll(299, 290))
     assert c["length"] == pytest.approx(570, abs=25) and c["start_dir"][0] > 0.9      # not against the one-way street
-    L = _line(tmp_path)
+    L = _seen(_line(tmp_path))
     assert np.hypot(L[-1, 0] - 300, L[-1, 2] + 290) < 5 and L[:, 1].min() > 4.8
     back = course.set_course(tmp_path, ll(299, 290), ll(20, 1), save=False)
     assert back["length"] < 450                                      # the diagonal one-way street
     assert network.load(tmp_path) is not None
     r = course.read_course(tmp_path)
     assert r["free"] and r["set"] and len(r["route_ll"]) > 20
+    via = course.set_course(tmp_path, ll(20, 1), ll(299, 290), save=False, via=[ll(150, 1)])
+    assert abs(via["length"] - c["length"]) < 3 and len(via["via_ll"]) == 1      # a point on the way changes nothing
     course.reset_course(tmp_path)
     assert not course.read_course(tmp_path)["set"] and _line(tmp_path)[:, 1].max() < -100

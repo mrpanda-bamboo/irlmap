@@ -86,7 +86,41 @@ class CourseError(ValueError):
     pass
 
 
+CLOSED = 5.0         # m between end and start: a round course
 HIDE = 500.0         # m below the ground: where the line of an area without start and finish lies
+
+
+def close_below(line: bytes) -> bytes:
+    """The game joins the end of every ideal line to its start: on a road from A to B green arrows flew from the finish
+    straight through the air to the start (user feedback). The way back runs HIDE m below the ground here."""
+    head = np.frombuffer(line, "<i4", 4).copy()
+    n = int(head[1])
+    P = np.frombuffer(line, "<f4", n * 5, 16).reshape(n, 5).copy()
+    E = np.frombuffer(line, "<f4", n * 18, 16 + n * 20 + 4).reshape(n, 18).copy()
+    a, b = P[-1, :3].astype(float), P[0, :3].astype(float)
+    if n < 2 or np.linalg.norm(a - b) < CLOSED:
+        return line
+    step = float(np.clip(np.median(np.linalg.norm(np.diff(P[:, :3].astype(float), axis=0), axis=1)), 0.5, 5.0))
+    low = float(P[:, 1].min()) - HIDE
+    way = [a, np.array([a[0], low, a[2]]), np.array([b[0], low, b[2]]), b]
+    q = []
+    for u, v in zip(way[:-1], way[1:]):       # (even steps: the game looks points up by their distance)
+        m = max(int(round(np.linalg.norm(v - u) / step)), 1)
+        q.append(u + (v - u) * (np.arange(1, m + 1) / m)[:, None])
+    q = np.concatenate(q)[:-1]
+    s = P[-1, 3] + np.cumsum(np.linalg.norm(np.diff(np.vstack([a, q]), axis=0), axis=1))
+    k = np.arange(n, n + len(q), dtype="<i4")
+    P2 = np.column_stack([q, s, np.zeros(len(q))]).astype("<f4")
+    P2[:, 4] = np.frombuffer(k.tobytes(), "<f4")
+    E2 = np.repeat(E[-1:], len(q), axis=0)
+    d = np.gradient(np.vstack([a, q, b]), axis=0)[1:-1]
+    E2[:, 13:16] = d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+    E2[:, 12], E2[:, 17] = s, 0.0
+    if head[2] == n:
+        head[2] = n + len(q)
+    head[1] = n + len(q)
+    return head.tobytes() + np.vstack([P, P2]).astype("<f4").tobytes() + np.array([n + len(q)], "<i4").tobytes() \
+        + np.vstack([E, E2]).astype("<f4").tobytes() + np.zeros(1, "<i4").tobytes()
 
 
 def write_ideal(track_dir: Path):
@@ -102,7 +136,7 @@ def write_ideal(track_dir: Path):
     loop = bool(json.loads((d / "data" / "irlmap_road.json").read_text(encoding="utf-8")).get("loop")) \
         if (d / "data" / "irlmap_road.json").exists() else False
     if not c.get("custom") and not loop:
-        out.unlink(missing_ok=True)           # the whole route
+        out.write_bytes(close_below(b))       # the whole route
         return
     head = np.frombuffer(b, "<i4", 4).copy()
     n = int(head[1])
@@ -135,12 +169,14 @@ def write_ideal(track_dir: Path):
     head[1] = len(k)
     if head[2] == n:
         head[2] = len(k)
-    out.write_bytes(head.tobytes() + P.astype("<f4").tobytes() + np.array([len(k)], "<i4").tobytes()
+    line = (head.tobytes() + P.astype("<f4").tobytes() + np.array([len(k)], "<i4").tobytes()
                     + E.astype("<f4").tobytes() + np.zeros(1, "<i4").tobytes())
+    out.write_bytes(close_below(line) if c.get("custom") else line)
 
 
-def area_course(track_dir: Path, start, finish, max_off=60.0) -> tuple[dict, bytes] | None:
-    """Course and ideal line between two WGS84 points anywhere on the streets of an area, None if the track has
+def area_course(track_dir: Path, start, finish, max_off=60.0, via=()) -> tuple[dict, bytes] | None:
+    """Course and ideal line between two WGS84 points anywhere on the streets of an area, by way of the points in
+    via, None if the track has
     no street network (road tracks, tracks built before)."""
     from . import network
     net = network.load(track_dir)
@@ -149,15 +185,15 @@ def area_course(track_dir: Path, start, finish, max_off=60.0) -> tuple[dict, byt
     road = json.loads((Path(track_dir) / "data" / "irlmap_road.json").read_text(encoding="utf-8"))
     frame = Frame(*road["frame"])
     ends = []
-    for ll in (start, finish):
+    for ll in (start, *via, finish):
         x, y = frame.to_local(*ll)
         k, d = net.nearest(float(x), float(y))
         if d > max_off:
             raise CourseError("Start and finish must be on a street of the track.")
         ends.append(k)
-    path = net.route(*ends) if ends[0] != ends[1] else None
+    path = net.route_via(ends)
     if not path:
-        raise CourseError("There is no way by car between these two places.")
+        raise CourseError("There is no way by car between these places.")
     Q, hw = net.line(path)
     length = float(np.hypot(*np.diff(Q[:, :2], axis=0).T).sum())
     if length < MIN_LENGTH:
@@ -170,19 +206,20 @@ def area_course(track_dir: Path, start, finish, max_off=60.0) -> tuple[dict, byt
     c = {"start": [round(float(v), 2) for v in ac[0]], "finish": [round(float(v), 2) for v in ac[-1]],
          "start_dir": dirs(0, min(4, len(ac) - 1)), "finish_dir": dirs(max(len(ac) - 5, 0), len(ac) - 1),
          "length": round(length, 1), "start_hw": float(hw[0]), "finish_hw": float(hw[-1]), "custom": True, "area": True,
+         "via_ll": [[round(float(a), 6), round(float(b), 6)] for a, b in via],
          "way": [[round(float(v), 1) for v in p] for p in ac[::4]] + [[round(float(v), 1) for v in ac[-1]]]}
     return c, network.ideal(Q, hw)
 
 
-def set_course(track_dir: Path, start, finish, max_off=60.0, save=True) -> dict:
+def set_course(track_dir: Path, start, finish, max_off=60.0, save=True, via=()) -> dict:
     """Snap two WGS84 points to the route and write data/irlmap_course.json (save=False: only look at it)."""
     data = Path(track_dir) / "data"
-    found = area_course(track_dir, start, finish, max_off)
+    found = area_course(track_dir, start, finish, max_off, via)
     if found is not None:
         c, line = found
         if save:
             (data / "irlmap_course.json").write_text(json.dumps(c), encoding="utf-8")
-            (data / "ideal_line.ai").write_bytes(line)
+            (data / "ideal_line.ai").write_bytes(close_below(line))
         return c
     try:
         road = json.loads((data / "irlmap_road.json").read_text(encoding="utf-8"))
@@ -234,7 +271,8 @@ def carry_custom(old_dir: Path, new_dir: Path, max_off=60.0) -> dict | None:
         return None
     if old_c.get("area"):
         try:
-            return set_course(new_dir, to_wgs84(old_r, old_c["start"]), to_wgs84(old_r, old_c["finish"]), max_off)
+            return set_course(new_dir, to_wgs84(old_r, old_c["start"]), to_wgs84(old_r, old_c["finish"]), max_off,
+                              via=old_c.get("via_ll") or ())
         except CourseError:
             return None
     i0, d0 = nearest_index(new_r, *to_wgs84(old_r, old_c["start"]))

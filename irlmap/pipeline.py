@@ -493,7 +493,8 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     roadside.extend(railportals.build(data.ways, net, ground_at, log))
     roadside.extend(railways_mod.build(data.ways, roads, index, ground_at, log, pave=pave_drawn, viaducts=rail_bridges, net=net))
     from .scene import tram as tram_mod
-    tram_rails, tram_slabs, tram_tops = tram_mod.build(data.ways, roads, index, ground_at, paved.mesh, log=log, net=net)
+    tram_rails, tram_slabs, tram_tops = tram_mod.build(data.ways, roads, index, ground_at, paved.mesh, log=log, net=net,
+                                                      plates=(tram_decks := []))
     roadside.extend(tram_rails)
     rail_bridges.extend(tram_slabs)
     pumps = []
@@ -504,7 +505,7 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
                if len(r) >= 3 and np.ptp(np.asarray(r)[:, 2]) < 0.3]
     roadside.extend(barriers_mod.build(data.ways, data.nodes, roads, index, ground_at, log, areas=data.areas,
                                        pumps=pumps, houses=houses, roofs3d=roofs3d,
-                                       built_walls=ramps.triangles(edge_walls)))
+                                       built_walls=ramps.triangles(edge_walls), paved_at=paved.at))
     report.cleared += validate.clear_mesh(roadside, roads, margin=-0.05, gap=0.02,
                                           skip=("rs_island", "rs_paint", "rl_steel", "rl_head", "rl_tram", "bw_wall", "bw_hedge",
                                                 "bw_fence", "bw_glass", "bw_hydrant"))
@@ -532,17 +533,24 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
                                          ramps.triangles(roadside, lambda n: n.startswith(validate.WALL_ROADSIDE))]))
     ramps.add(paved.mesh, wedge)
     log(f"Roads: {len(wedge)} wedge triangles close lips and gaps between carriageways and squares")
+    # the bridges first: poles, stops and wires are placed on and under what really stands there
+    from .scene import bridges as bridges_mod, guardrails
+    bridges = roads_mod.bridge_structures(
+        roads, lambda x, y: float(dem.sample(np.array([x]), np.array([y]))[0]), index,
+        rails=bridges_mod.rail_lines(data.ways), log=log, beside=paved.mesh, steel=(steel := guardrails.Decks()),
+        strips=tram_decks)
     from .scene import overhead
     flat_kit = ramps.triangles(roadside, lambda n: n in KERBS)
     signage_mod.GROUND = ground_at
     signage_mod.SPACE = overhead.Space(
         [ramps.surface(drawn.meshes), ramps.triangles(tram_tops)],
-        [ramps.triangles(paved.mesh), flat_kit, ramps.triangles(rail_bridges)],
+        [ramps.triangles(paved.mesh), flat_kit, ramps.triangles(rail_bridges), ramps.triangles(bridges)],
         [p for mat in ("rl_head", "rl_tram") if mat in roadside.parts for p in roadside.parts[mat].positions])
     signs, traffic, place_names = signage_mod.build(roads, index, ground_at, data.nodes, av, rings, paved,
                                                     data.places, log, areas=data.areas)
     from .scene import railinfra       # (after the signs: masts keep off their poles)
-    rail_kit = railinfra.build(data.ways, data.areas, [roadside], roads, index, ground_at, rings, dsm=dsm.sample, log=log)
+    rail_kit = railinfra.build(data.ways, data.areas, [roadside], roads, index, ground_at, rings, dsm=dsm.sample, log=log,
+                               nodes=data.nodes, signs=signs)
     roadside.extend(rail_kit)
     signage_mod.SPACE = signage_mod.GROUND = None
     log(validate.summary(report))
@@ -586,10 +594,6 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     credits = ["Elevation swissALTI3D, aerial imagery SWISSIMAGE © swisstopo",
                "Roads, buildings, land use © OpenStreetMap contributors (ODbL)"]
     log(f"Scene ready after {time.time() - t0:.0f} s")
-    from .scene import bridges as bridges_mod, guardrails
-    bridges = roads_mod.bridge_structures(
-        roads, lambda x, y: float(dem.sample(np.array([x]), np.array([y]))[0]), index,
-        rails=bridges_mod.rail_lines(data.ways), log=log, beside=tram_tops, steel=(steel := guardrails.Decks()))
     grid, cell = roadside_mod._building_grid(rings)
     guardrails.build(roadside, roads, index, ground_at, osm=roadside.osm_rails, decks=steel, on_paved=paved.at,
                      near_house=lambda q: np.isfinite(roadside_mod._nearest_building(q, grid, cell, 1.5)), log=log)
@@ -702,6 +706,10 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     scene.skirts = solid.skirts(paved.mesh, around, log, decks=np.concatenate(
         [ramps.triangles(bridges, lambda n: not n.startswith("irl_tunnel")), ramps.triangles(rail_bridges)]))
     tunnels_mod.clear_tubes(list(scene.skirts.parts.values()), roads, log, what="apron")
+    from .scene import closed
+    ground = around + [ramps.triangles(m) for m in (paved.mesh, rail_bridges) if m is not None]
+    closed.feet_down(chunks, np.concatenate([g for g in ground if len(g)]),
+                     lambda q: validate.over_lane(roads, q, every), log)
     from .scene import plugs
     whole = around + [ramps.triangles(m) for m in (paved.mesh, rail_bridges, signs) if m is not None] \
         + [ramps.triangles(m) + [*off, 0.0] for m, off in chunks.values()]

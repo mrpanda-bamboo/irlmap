@@ -462,6 +462,19 @@ def _zcap(roads, xy, margin, gap, cell=16.0, which=None):
     return zcap
 
 
+def over_lane(roads, P, which, near=1.5) -> np.ndarray:
+    """Which points lie on a carriageway of the roads `which` or of a way through a house (at most `near` m above or
+    below its surface)."""
+    P = np.asarray(P, float).reshape(-1, 3)
+    out = np.zeros(len(P), bool)
+    through = [ri for ri, r in enumerate(roads) if getattr(r, "passage", None) is not None and r.z is not None]
+    for group in (list(which), through):
+        z = _zcap(roads, P, 0.1, 0.0, which=group) if group else np.full(len(P), np.inf)
+        ok = np.isfinite(z)
+        out[ok] |= np.abs(P[ok, 2] - z[ok]) < near
+    return out
+
+
 EDGE_SAMPLES = np.arange(1, 8) / 8.0
 
 

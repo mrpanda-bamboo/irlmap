@@ -71,6 +71,21 @@ class Space:
             out = np.where(i >= 0, np.minimum(out, z + above + t), out)
         return out
 
+    def floor(self, P, z, up=0.6, down=1.2):
+        """Height of what is built underfoot at P (n, 2) near height z (n,) (nan: nothing), and whether it is a carriageway."""
+        P, z = np.asarray(P, float).reshape(-1, 2), np.asarray(z, float).reshape(-1)
+        out, road = np.full(len(P), np.nan), np.zeros(len(P), bool)
+        if not self.ok:
+            return out, road
+        O = np.column_stack([P, z + up]) - self.o
+        for want in (2, 1):
+            t, i, _ = self.bvh.cast(O, (0, 0, -1), up + down, want)
+            h = np.where(i >= 0, z + up - t, np.nan)
+            if want == 1:
+                road = np.isfinite(h) & ~(out > h + 0.06)       # (a footway laid over the edge of a road is no road)
+            out = np.fmax(out, h)
+        return out, road
+
     def edge(self, p, n, z, reach=16.0, step=0.25, tol=0.9):
         """From p at height z sideways along n: how far the drivable surface carries on at this level (gaps up to
         1 m do not end it) and its height there; None if there is none."""

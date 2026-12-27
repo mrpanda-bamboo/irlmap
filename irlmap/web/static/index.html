@@ -117,6 +117,7 @@
               Drive
             </button>
             <button class="btn plain" id="courseBtn" hidden>Start &amp; finish</button>
+            <button class="btn plain" id="routeBtn" title="Change the way this road takes, then build it again" hidden>Change route</button>
           </div>
           <div class="hint" id="driveHint"></div>
           <section class="tele-charts" id="teleCharts" aria-label="Road profile" hidden>
@@ -160,7 +161,7 @@
         <div class="ideas" id="ideas" hidden></div>
 
         <div id="routeUI">
-          <p class="help" id="routeHelp">Click the map to set the <b>start</b>, then the <b>finish</b>. More clicks add stops along the way. Drag points to move them.</p>
+          <p class="help" id="routeHelp">Click the map to set the <b>start</b>, then the <b>finish</b>. More clicks add stops at the end, a click on the line adds one in between. Drag points to move them.</p>
           <ol class="waypoints" id="wpList"></ol>
           <div class="route-stats" id="routeStats" hidden>
             <div><span class="num" id="rsKm">–</span><small>km</small></div>

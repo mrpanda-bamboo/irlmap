@@ -92,6 +92,8 @@ class Road:
     cut_other: np.ndarray | None = None   # (n, 2) that other road per side (-1: none) ...
     cut_low: np.ndarray | None = None     # (n, 2) ... and whether this road is the lower one (it carries the wall)
     nodes: np.ndarray | None = None    # OSM vertices of the way (shared with another way = a real junction)
+    lane_hw: np.ndarray | None = None  # half width between the painted edges per point (ease_lanes): hw, but running
+    #                                    smoothly into a narrower piece of the same street
     structure: str = ""                # bridges: "stone" (masonry / arch / built before STONE_BEFORE) or ""
 
     def dirs(self) -> np.ndarray:
@@ -1488,6 +1490,9 @@ def profiles(roads, dem, log=print, deck=None, rail_bridges=()):
             seg = z[k:k + len(p)]
             roads[ri].z = seg[::-1].copy() if rev else seg.copy()
             k += len(p) - 1
+    n_less = _through(roads, seqs)
+    if n_less:
+        log(f"Roads: {n_less} streets end on one of their class and give way to it")
     if n_under:
         log(f"Roads: {n_under} stretches under railway bridges kept low (the terrain model shows the bridge)")
     # Every roundabout (also one drawn as several OSM ways) is one tilted plane: no step where its
@@ -1615,15 +1620,88 @@ def _street(roads, chain):
     """Street-level rank data and a continuous texture coordinate along the chain (no visible
     restart of the asphalt texture and the dashes where one OSM piece ends and the next begins)."""
     pri = max(roads[ri].priority for ri, _ in chain)
-    width = max(roads[ri].width for ri, _ in chain)
     lengths = [float(np.sum(np.linalg.norm(np.diff(roads[ri].pts, axis=0), axis=1))) for ri, _ in chain]
     total = sum(lengths)
+    # (its usual width: with the widest piece a two-lane ramp with one wide spot somewhere outranked the
+    # three-lane bridge it joins, and its lines ran across the main lanes)
+    w = np.array([roads[ri].width for ri, _ in chain])
+    order = np.argsort(w)
+    cum = np.cumsum(np.array(lengths)[order])
+    width = float(w[order][min(np.searchsorted(cum, cum[-1] / 2), len(w) - 1)])
     d = 0.0
     for (ri, rev), length in zip(chain, lengths):
         roads[ri].street = (pri, width, total)
         roads[ri].chain = chain
         roads[ri].uv = (d + length, -1.0) if rev else (d, 1.0)
         d += length
+
+
+THROUGH_LESS = 0.5     # classes a street loses when it ends on one of its class that runs on
+
+
+def _through(roads, seqs) -> int:
+    """The street that runs straight on owns the junction: one that ENDS on a street of its own class gives way to
+    it, however long or wide it is. Returns the number of streets put behind."""
+    seqs = [q for q in seqs if roads[q[0][0]].street is not None]
+    lines = [np.concatenate([roads[ri].pts[::-1] if rev else roads[ri].pts for ri, rev in q]) for q in seqs]
+    cells = defaultdict(list)
+    for k, P in enumerate(lines):
+        if np.linalg.norm(P[0] - P[-1]) < 0.5:
+            continue
+        inner = (np.linalg.norm(P - P[0], axis=1) > 8.0) & (np.linalg.norm(P - P[-1], axis=1) > 8.0)
+        for q in np.flatnonzero(inner):
+            cells[(int(P[q, 0] // 4), int(P[q, 1] // 4))].append((k, P[q]))
+    behind = set()
+    for k, P in enumerate(lines):
+        pri = roads[seqs[k][0][0]].street[0]
+        for e in (P[0], P[-1]):
+            cx, cy = int(e[0] // 4), int(e[1] // 4)
+            for ix in (-1, 0, 1):
+                for iy in (-1, 0, 1):
+                    for j, q in cells.get((cx + ix, cy + iy), ()):
+                        if j != k and roads[seqs[j][0][0]].street[0] == pri and np.hypot(*(q - e)) < 1.6:
+                            behind.add(k)
+    for k in behind:
+        for ri, _ in seqs[k]:
+            pri, width, total = roads[ri].street
+            roads[ri].street = (pri - THROUGH_LESS, width, total)
+    return len(behind)
+
+
+LANE_EASE = 0.055      # the painted edge moves sideways by at most this much per metre along a street
+LANE_SOFT = 4.0        # and starts and ends that move gently (m)
+
+
+def ease_lanes(roads) -> int:
+    """Where a street changes its width from one piece to the next its painted lines run gradually into each other
+    (Road.lane_hw) instead of jumping sideways at the joint. The wider piece narrows towards the narrower one: there is
+    asphalt under every line. Returns the pieces changed."""
+    n = 0
+    for r in roads:
+        r.lane_hw = None
+    for chain in chains(roads):
+        if len(chain) < 2:
+            continue
+        hw = np.concatenate([np.full(len(roads[ri].pts), roads[ri].hw) for ri, _ in chain])
+        if np.ptp(hw) < 0.04 or any(roads[ri].ring for ri, _ in chain):
+            continue
+        P = np.concatenate([roads[ri].pts[::-1] if rev else roads[ri].pts for ri, rev in chain])
+        s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+        lane = hw.copy()
+        for i in range(1, len(lane)):
+            lane[i] = min(lane[i], lane[i - 1] + LANE_EASE * (s[i] - s[i - 1]))
+        for i in range(len(lane) - 2, -1, -1):
+            lane[i] = min(lane[i], lane[i + 1] + LANE_EASE * (s[i + 1] - s[i]))
+        lane = np.minimum(smooth_1d(lane, LANE_SOFT / STEP), hw)
+        k = 0
+        for ri, rev in chain:
+            m = len(roads[ri].pts)
+            part = lane[k:k + m]
+            k += m
+            if roads[ri].hw - part.min() > 0.02:
+                roads[ri].lane_hw = part[::-1].copy() if rev else part.copy()
+                n += 1
+    return n
 
 
 def _mitre(roads, chain):
@@ -2794,6 +2872,7 @@ def ribbons(roads, chunk_len=160.0, index=None):
     index = index or SegmentIndex(roads)
     if any(r.marked and r.z is not None and r.mark is None for r in roads):
         assign_markings(roads)
+    ease_lanes(roads)
     for ri, r in enumerate(roads):
         if r.z is None:
             continue
@@ -2824,7 +2903,8 @@ def _ribbon(roads, index, ri, sel, mat) -> Mesh:
     # (junction rounding, room around a traffic island) the extra strips out to hwp are plain asphalt
     # with world UVs (the marked texture clamped at its edge was stretched into streaks there)
     core = np.array([-1.0, -0.5, 0.0, 0.5, 1.0])
-    co = np.column_stack([-hwp, core[None, :] * r.hw * np.ones((len(sel), 1)), hwp])
+    lane = r.lane_hw[sel] if r.lane_hw is not None and len(r.lane_hw) == len(r.pts) else np.full(len(sel), r.hw)
+    co = np.column_stack([-hwp, core[None, :] * lane[:, None], hwp])
     # beside another road at another level (level_cuts) the ribbon ends at the line between the two,
     # where the retaining wall stands (level_walls); its skirt there drops straight into the wall
     sko_r, sko_l = -(hwp + SKIRT), hwp + SKIRT
@@ -2884,13 +2964,13 @@ def _ribbon(roads, index, ri, sel, mat) -> Mesh:
             # u across the road WITHOUT the junction rounding: the edge lines stay straight and end
             # at the other road (as painted in reality) instead of following the rounded corner
             # into a V against the other road's line; the rounding itself is plain asphalt.
-            u = np.clip((o + r.hw) / (2 * r.hw), 0.0, 1.0)
+            u = np.clip((o + lane[i]) / (2 * lane[i]), 0.0, 1.0)
             if k in (0, n_off - 1):   # skirt: mirror the plain strip beside the edge (no stretched streaks)
                 u = 0.2 / (2 * hwp[i]) if k == 0 else 1.0 - 0.2 / (2 * hwp[i])
             if r.uv[1] < 0:           # piece drawn against the street's direction: same texture side
                 u = 1.0 - u
             part.uvs.append((float(u), float((r.uv[0] + r.uv[1] * (s0 + s[i])) / tile)))
-    wide = (hwp - r.hw) > 1e-3
+    wide = (hwp - lane) > 1e-3
     split = mat != "road_gravel"     # gravel has no markings: one part
     for i in range(len(pts) - 1):
         for k in range(n_off - 1):
@@ -3872,12 +3952,12 @@ def within_carriageway(roads, pairs, pts, margin):
     return out
 
 
-def bridge_structures(roads, ground, index=None, rails=None, log=None, beside=None, steel=None) -> Mesh:
+def bridge_structures(roads, ground, index=None, rails=None, log=None, beside=None, steel=None, strips=()) -> Mesh:
     """Deck, parapets with railings, piers, abutments (and stone arches) for every bridge (not
     tunnels): see bridges.build. ground(x, y) -> height; rails: [(track polyline, clearance)] that
     piers keep off (bridges.rail_lines)."""
     from . import bridges
-    return bridges.build(roads, ground, index, rails=rails, log=log, beside=beside, steel=steel)
+    return bridges.build(roads, ground, index, rails=rails, log=log, beside=beside, steel=steel, strips=strips)
 
 
 # -- route corner fillets ----------------------------------------------------------------------

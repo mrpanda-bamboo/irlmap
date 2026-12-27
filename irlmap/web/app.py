@@ -249,7 +249,8 @@ def api_course_set(tid):
             course.reset_course(d)
         else:
             c = course.set_course(d, tuple(map(float, body["start"])), tuple(map(float, body["finish"])),
-                                  save=not body.get("preview"))
+                                  save=not body.get("preview"),
+                                  via=[(float(a), float(b)) for a, b in (body.get("via") or [])[:20]])
             if body.get("preview"):          # (the way between two places of an area, before it is saved)
                 return jsonify(course.read_course(d, c))
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -317,7 +318,8 @@ def api_open():
 
 @app.get("/api/weathers")
 def api_weathers():
-    return jsonify(ac.weathers())
+    from .. import weather
+    return jsonify(weather.choices())
 
 
 @app.get("/api/settings")
@@ -510,7 +512,7 @@ def api_launch():
         return jsonify({"ok": False, "error": "Assetto Corsa is already running."}), 409
     if not ac.ac_root():
         return jsonify({"ok": False, "error": "Assetto Corsa was not found. Choose its folder in Settings."}), 409
-    _save_settings(car=d["car"], skin=d["skin"], time=d.get("time", 780), weather=d.get("weather", "3_clear"))
+    _save_settings(car=d["car"], skin=d["skin"], time=d.get("time", 780), weather=d.get("weather", "clear"))
     s = _prefs()
     vr = s["vr"] if s.get("vr") in ac.VR_MODES else ac.vr_mode()
     if vr != "off" and not ac.vr_runtime(vr):
@@ -533,7 +535,7 @@ def api_launch():
                                               "Wait until Steam shows your library, then press Drive again."}), 409
     try:
         ac.launch(d["track"], d["car"], d["skin"], driver=s.get("driver") or _driver_name(),
-                  time_of_day_min=int(d.get("time", 780)), weather=d.get("weather", "3_clear"),
+                  time_of_day_min=int(d.get("time", 780)), weather=d.get("weather", "clear"),
                   cinematic=s.get("cinematic") is not False, keyboard=s["input"], keys=s["keys"], vr=vr,
                   session=session, hud=hud, traffic=traffic, traffic_level=s.get("traffic", "off"))
     except OSError as exc:

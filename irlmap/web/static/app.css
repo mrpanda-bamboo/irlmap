@@ -537,3 +537,5 @@ kbd { font: 600 11px/1 -apple-system, "Segoe UI", sans-serif; background: var(--
 .ce-flag.start { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 34'%3E%3Cpath d='M3 2v31' stroke='%23fff' stroke-width='2.5'/%3E%3Cpath d='M4 3h19l-4 6 4 6H4z' fill='%2330d158' stroke='%23fff' stroke-width='1.2'/%3E%3C/svg%3E"); }
 .ce-flag.finish { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 34'%3E%3Cpath d='M3 2v31' stroke='%23fff' stroke-width='2.5'/%3E%3Crect x='4' y='3' width='19' height='12' fill='%23fff' stroke='%23fff' stroke-width='1.2'/%3E%3Cpath d='M4 3h4.75v4H4zM13.5 3h4.75v4H13.5zM8.75 7h4.75v4H8.75zM18.25 7H23v4h-4.75zM4 11h4.75v4H4zM13.5 11h4.75v4H13.5z' fill='%23111'/%3E%3C/svg%3E"); }
 .ce-bar { padding: 8px 10px 8px 20px; }
+.ce-via { width: 16px; height: 16px; border-radius: 50%; background: #ffd60a; border: 3px solid #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, .55); cursor: grab; }
+#weatherSeg { flex-wrap: wrap; row-gap: 2px; height: auto; }

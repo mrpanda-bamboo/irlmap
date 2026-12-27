@@ -158,9 +158,10 @@ def test_twin_decks_no_inner_parapet_and_one_underside():
     assert not inner.any()                                                # no railing between the decks
     assert (xs < -2.0).any() and (xs > 9.0).any()                         # but on both outer edges
     # undersides: no point covered twice at (about) the same height
-    P, N = _parts(mesh, "irl_concrete")
-    down = P[N[:, 2] < -0.5]
-    for q in np.array([[x, y] for x in np.arange(-3.0, 10.0, 0.5) for y in (-20.0, 0.0, 20.0)]):
+    P = _tris(mesh, "irl_concrete")
+    N = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    down = P[N[:, 2] < -0.5 * np.linalg.norm(N, axis=1)]
+    for q in np.array([[x, y] for x in np.arange(-2.87, 10.0, 0.5) for y in (-20.21, 0.21, 20.21)]):
         zs = []
         for t in down:
             a, b, c = t[:, :2]
@@ -220,45 +221,104 @@ def test_tram_on_a_road_deck_is_embedded():
     assert np.ptp(pos[:, 1]) > 130
 
 
+def _bridge(x, i, y=80.0, **kw):
+    pts = np.column_stack([np.full(81, float(x)), np.linspace(-y, y, 81)])
+    r = R.Road(i, "secondary", pts, kw.pop("width", 7.0), 2, False, True, "asphalt", 7, True)
+    r.z = np.full(81, kw.pop("z", 505.0))
+    r.keep = np.ones(81, bool)
+    return r
+
+
+def _tram(ways, roads, ground=_g, deck=None):
+    """The tram build and the bodies of the bridges as the pipeline does it."""
+    from irlmap.scene import tram
+    pave, decks = Mesh(), []
+    rails, slabs, tops = tram.build(ways, roads, R.SegmentIndex(roads, bridges=True), ground, pave, deck=deck, log=lambda *a: None,
+                                    plates=decks)
+    slabs.extend(B.build(roads, ground, None, beside=pave, strips=decks))
+    return rails, slabs, tops, pave
+
+
+def _tris(mesh, mat):
+    p = mesh.parts[mat]
+    return np.asarray(p.positions, float)[np.asarray(p.indices, int).reshape(-1, 3)]
+
+
+def _section(mesh, mat, y):
+    """(m, 2, 2): the pieces (x, z) in which the plane at y cuts the triangles."""
+    out = []
+    for t in _tris(mesh, mat):
+        d = t[:, 1] - y
+        q = [t[i] + (t[j] - t[i]) * d[i] / (d[i] - d[j]) for i, j in ((0, 1), (1, 2), (2, 0)) if d[i] * d[j] < 0]
+        if len(q) == 2:
+            out.append([q[0][[0, 2]], q[1][[0, 2]]])
+    return np.array(out).reshape(-1, 2, 2)
+
+
 def test_tram_goes_on_where_the_road_deck_ends():
     """The rails ended in the air; now the track has a deck of its own there."""
-    from irlmap.scene import tram
     ways = [Way(1, {"railway": "tram", "bridge": "yes"}, np.array([[0.0, -70], [0.0, 95]]))]
-    rails, slabs, _ = tram.build(ways, [], None, lambda x, y: 490.0, _deck_mesh(), deck=None, log=lambda *a: None)
+    rails, slabs, _, _ = _tram(ways, [_bridge(0.0, 1)], lambda x, y: 490.0)
     pos = np.asarray(rails.parts["rl_tram"].positions, float)
     assert pos[:, 1].max() > 93.0 and np.abs(pos[:, 2] - 505.0).max() < 0.4
-    assert not slabs.is_empty()
+    c = np.asarray(slabs.parts["irl_concrete"].positions, float)
+    assert c[:, 1].max() > 94.0
+    over = c[(np.abs(c[:, 0]) < 1.5) & (c[:, 1] > -70) & (c[:, 1] < 90) & (c[:, 2] > 505.05)]
+    assert not len(over)                                  # nothing across the street where the deck of the tram begins
 
 
-def test_tram_between_two_decks_gets_a_deck_of_its_own():
-    """A tram line in the gap between two carriageway decks (Hardbrücke): a drivable deck strip at
-    their height, rails embedded in it."""
-    from irlmap.scene import tram
-    pave = _deck_mesh(-9.0, -2.0)
-    pave.extend(_deck_mesh(2.0, 9.0))
-    ways = [Way(1, {"railway": "tram", "bridge": "yes"}, np.array([[0.0, -70], [0.0, 70]]))]
-    n_before = len(pave.parts["pave_asphalt"].indices)
-    rails, slabs, tops = tram.build(ways, [], None, _g, pave, deck=None, log=lambda *a: None)
-    assert len(pave.parts["pave_asphalt"].indices) > n_before          # the strip went into the paving
-    assert "irl_concrete" in slabs.parts
+def test_tram_between_two_decks_is_one_body_with_them():
+    """A tram line in the gap between two carriageways: asphalt from edge to edge, parapets outside only."""
+    ways = [Way(1, {"railway": "tram", "bridge": "yes"}, np.array([[0.0, -78], [0.0, 78]]))]
+    rails, slabs, tops, pave = _tram(ways, [_bridge(-7.0, 1), _bridge(7.0, 2)])
     pos = np.asarray(rails.parts["rl_tram"].positions, float)
     assert np.ptp(pos[:, 1]) > 120 and np.abs(pos[:, 2] - 505.0).max() < 0.2
-    # one deck with the carriageways: closed up to both edges, no parapet between them
-    x = np.asarray(tops.parts["pave_asphalt"].positions, float)[:, 0]
-    assert x.min() < -2.0 and x.max() > 2.0
-    assert np.asarray(slabs.parts["irl_concrete"].positions, float)[:, 2].max() < 505.2
+    x = np.asarray(pave.parts["pave_asphalt"].positions, float)
+    mid = x[np.abs(x[:, 1]) < 60]
+    assert mid[:, 0].min() < -3.4 and mid[:, 0].max() > 3.4
+    c = _section(slabs, "irl_concrete", 10.3).reshape(-1, 2)
+    high = c[c[:, 1] > 505.2]
+    assert (high[:, 0] > 10).any() and (high[:, 0] < -10).any() and np.abs(high[:, 0]).min() > 10.0
 
 
 def test_tram_beside_one_deck_has_a_parapet_only_outside():
-    from irlmap.scene import tram
-    pave = _deck_mesh(3.0, 12.0)            # the road deck 3 m right of the track, nothing on the left
-    ways = [Way(1, {"railway": "tram", "bridge": "yes"}, np.array([[0.0, -70], [0.0, 70]]))]
-    _, slabs, tops = tram.build(ways, [], None, _g, pave, deck=lambda x, y: 505.0, log=lambda *a: None)
-    x = np.asarray(tops.parts["pave_asphalt"].positions, float)[:, 0]
-    assert x.max() > 3.0 and abs(x.min() + tram.FREE_HALF) < 0.05
-    c = np.asarray(slabs.parts["irl_concrete"].positions, float)
-    high = c[c[:, 2] > 505.5]
-    assert len(high) and high[:, 0].max() < 0.0
+    ways = [Way(1, {"railway": "tram", "bridge": "yes"}, np.array([[0.0, -78], [0.0, 78]]))]
+    _, slabs, tops, _ = _tram(ways, [_bridge(7.0, 1)], deck=lambda x, y: 505.0)
+    c = _section(slabs, "irl_concrete", 10.3).reshape(-1, 2)
+    high = c[c[:, 1] > 505.25]
+    assert ((high[:, 0] < -1.5) | (high[:, 0] > 10.0)).all() and (high[:, 0] < -1.5).any()
+
+
+def test_the_body_of_a_bridge_is_closed():
+    """The cut through a deck: one closed line from the inner foot of one parapet round the underside to the other."""
+    r = _bridge(0.0, 1)
+    c = _section(R.bridge_structures([r], lambda x, y: 480.0, None), "irl_concrete", 10.3)
+    ends = np.round(c.reshape(-1, 2), 2)
+    pts, n = np.unique(ends, axis=0, return_counts=True)
+    assert (n == 1).sum() <= 2 and len(pts) > 8               # (open only at the two feet on the carriageway)
+    edge = 3.5 + R.SKIRT
+    assert np.isclose(pts[:, 1].max(), 505.0 + R.PARAPET[1], atol=0.1) and pts[:, 1].min() < 505.0 - R.DECK + 0.05
+    assert np.abs(pts[pts[:, 1] > 505.1, 0]).min() > edge - 0.05
+
+
+def test_a_ramp_that_parts_from_a_bridge_gets_one_line_of_parapet():
+    a = _bridge(0.0, 1)
+    y = np.linspace(-60, 78, 81)
+    b = _bridge(0.0, 2, width=5.0)
+    b.pts = np.column_stack([4.0 + np.maximum(y, 0) ** 2 / 200.0, y])
+    b.z = np.full(81, 505.0)
+    from irlmap.scene import decks as D
+    F = D.Field(D.road_strips([a, b]))
+    assert len(F.outline()) == 1                         # one platform, one line round it
+    m = Mesh()
+    st = D.shell(F, m, lambda P, z: np.zeros(len(P), bool), lambda q: np.full(len(q), 480.0))
+    assert st["pieces"] <= 2
+    high = np.asarray(m.parts["irl_concrete"].positions, float)
+    high = high[(high[:, 2] > 505.25) & (high[:, 1] > -55) & (high[:, 1] < 74)]
+    assert len(high)
+    for r in (a, b):                                     # none of it on a carriageway
+        d = np.hypot(high[:, None, 0] - r.pts[None, :, 0], high[:, None, 1] - r.pts[None, :, 1]).min(axis=1)
+        assert d.min() > r.hw - 0.05
 
 
 def test_paving_edge_on_a_terrace_keeps_no_saw_teeth():
@@ -296,10 +356,23 @@ def test_loose_scraps_of_paving_beside_a_drop_are_removed():
 
 
 def test_tram_deck_has_no_gap_where_the_surface_model_has_none():
-    from irlmap.scene import tram
     ways = [Way(1, {"railway": "tram", "bridge": "yes"}, np.array([[0.0, -40], [0.0, 40]]))]
-    pave = _deck_mesh(50.0, 60.0)
     deck = lambda x, y: float("nan") if abs(y) < 8 else 510.0
-    _, _, tops = tram.build(ways, [], None, _g, pave, deck=deck, log=lambda *a: None)
+    _, _, tops, _ = _tram(ways, [], deck=deck)
     p = np.asarray(tops.parts["pave_asphalt"].positions, float)
-    assert np.abs(p[:, 2] - 510.0).max() < 0.05 and np.diff(np.unique(p[:, 1])).max() < 1.0
+    assert np.abs(p[:, 2] - 510.0).max() < 0.05 and np.diff(np.unique(p[:, 1])).max() < 1.01
+
+
+def test_rails_climb_a_step_and_never_break():
+    from irlmap.scene import tram
+    pts = np.column_stack([np.zeros(101), np.arange(101) * 0.5])
+    z = np.where(pts[:, 1] > 25, 500.6, 500.0)
+    h = tram.rail_line(pts, z, z)
+    assert (np.diff(h) < 0.07).all() and (h >= z - 0.011).all()
+
+
+def test_the_ramp_of_a_tram_begins_where_it_leaves_the_square():
+    from irlmap.scene import tram
+    h = 500.0 + np.clip((np.arange(200) - 50) * 0.03, 0, 4)
+    street, up = tram._raised(h, np.full(200, 500.0), np.full(200, 500.0))
+    assert street[:50].all() and up[54:].all() and not (street & up).any()

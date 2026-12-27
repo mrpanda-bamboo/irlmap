@@ -27,7 +27,7 @@ MAST_OFF = 3.0           # m mast axis from the track axis
 MAST_GAP = 5.2           # m between two track axes: enough room for a mast between them
 PORTAL_MAX = 45.0        # m: wider groups get masts in their widest gap
 WIRE_STEP = 8.0
-LOW = 4.7                # m: the lowest contact wire (under road bridges); lower: no wire there
+LOW = 4.0                # m: the lowest contact wire (under road bridges); lower: no wire there
 PLATFORM_H = 0.55        # m platform edge above the rail head (P55)
 PLATFORM_OFF = 1.68      # m platform edge from the track axis
 STEP = 2.0
@@ -305,7 +305,13 @@ def _bands(tr):
     return out
 
 
-def _heavy(mesh, tracks, grid, roads, index, ground, houses):
+def _off_tracks(grid, p, z, room=1.9):
+    """No track of any kind at this level within room of p (masts stood on sidings the row was not built for)."""
+    return not any(abs(o[2] - z) < 2.5 and np.hypot(*(o[0] - p)) < room for o in grid.near(p, room + 0.1))
+
+
+def _heavy(mesh, tracks, grid, roads, index, ground, houses, every=None):
+    every = every or grid
     sup = _Supports()
     masts = _Grid(16.0)
     n_masts = n_portals = 0
@@ -320,6 +326,8 @@ def _heavy(mesh, tracks, grid, roads, index, ground, houses):
                 if np.hypot(*(q - p)) < 1.5:
                     return q, False
             g = ground(*p)
+            if not _off_tracks(every, p, z):
+                continue
             if g is None or houses.inside(p) or (not raised and not S._clear(roads, index, p, 0.6, z=float(g), height=0.8)):
                 continue
             if S.SPACE is not None and S.SPACE.ceiling([p], [z], side=0.6, above=1.0)[0] < z + CONTACT + SYSTEM + 1.8:
@@ -390,13 +398,22 @@ def _heavy(mesh, tracks, grid, roads, index, ground, houses):
     return sup, n_masts, n_portals
 
 
-def _trams(mesh, tracks, grid, roads, index, ground, houses, dsm):
+def _trams(mesh, tracks, grid, roads, index, ground, houses, dsm, every=None):
     """Span wires across the street every 30 m, from a house wall or a pole on either side."""
     sup = _Supports()
     n_poles = n_walls = 0
+    every = every or grid
+    poles = _Grid(16.0)
 
     def anchor(p, n, off, z):
         nonlocal n_poles, n_walls
+        # a pole that stands there already carries this wire too (where lines meet there was a forest of them)
+        at = p + n * off
+        near = [(float(np.hypot(*(q[:2] - at))), q) for q in poles.near(at, 18.0)
+                if (q[:2] - at) @ n > 1.5 and abs((q[:2] - at) @ np.array([-n[1], n[0]])) < 9.0 and abs(q[2] - z) < 1.5]
+        if near:
+            q = min(near, key=lambda k: k[0])[1]
+            return (q[0], q[1], z + 7.0)
         wall = houses.ray(p + n * off, n, 20.0)
         g0 = ground(*p)
         raised = g0 is not None and z - float(g0) > 2.0
@@ -418,6 +435,8 @@ def _trams(mesh, tracks, grid, roads, index, ground, houses, dsm):
             q = p + n * (off + at[0] + R.PARAPET[0] / 2)
             if not S._free(q) or S.SPACE._hit(q[None] + n * [[0.0], [0.3], [-0.05]], at[1] - 0.6, z + 7.4, 1).any():
                 return None
+            if not _off_tracks(every, q, z, 1.7):
+                return None
             _mast(mesh, q, at[1] - 0.3, z + 7.2, 0.17)
         else:
             q = None
@@ -426,7 +445,7 @@ def _trams(mesh, tracks, grid, roads, index, ground, houses, dsm):
                 g = ground(*c)
                 if g is None or abs(float(g) - z) > 2.0 or not S._clear(roads, index, c, 0.45, z=float(g), height=7.4) or houses.inside(c):
                     continue
-                if any(np.hypot(*(o[0] - c)) < 1.9 for o in grid.near(c, 2.0)):
+                if not _off_tracks(every, c, z):
                     continue
                 q = c
                 break
@@ -434,6 +453,7 @@ def _trams(mesh, tracks, grid, roads, index, ground, houses, dsm):
                 return None
             _mast(mesh, q, float(ground(*q)) - 0.4, z + 7.2, 0.17)
         S._claim(q)
+        poles.add(q, np.array([q[0], q[1], z]))
         n_poles += 1
         return (*q, z + 7.0)
 
@@ -477,15 +497,26 @@ def _wires(mesh, tracks, sup_heavy, sup_tram, roads, index):
     for T in tracks:
         if not T.wire:
             continue
-        zs, _ = S.surface_at(roads, index, T.pts)
-        over = np.where(np.isfinite(zs) & (zs > T.z + 3.5), zs - T.z - 1.6, np.inf)     # room under a road deck
-        if S.SPACE is not None:
-            over = np.minimum(over, S.SPACE.ceiling(T.pts, T.z) - T.z - 1.6)
+        if S.SPACE is not None and S.SPACE.ok:                  # (the undersides as built)
+            over = S.SPACE.ceiling(T.pts, T.z) - T.z - 0.25
+        else:
+            zs, _ = S.surface_at(roads, index, T.pts)
+            over = np.where(np.isfinite(zs) & (zs > T.z + 3.5), zs - T.z - 1.6, np.inf)     # room under a road deck
         over = np.array([over[max(0, i - 4):i + 5].min() for i in range(len(over))])
+        # (the wire comes down to a low bridge and goes up again at 1:25, no kink into its edge)
         contact = np.minimum(CONTACT, over - 0.12)
+        reach = int(CONTACT / (0.04 * STEP))
+        low = np.flatnonzero(contact < CONTACT)
+        if len(low):
+            at = np.arange(len(contact))
+            for i in low:
+                a, b = max(0, i - reach), i + reach + 1
+                contact[a:b] = np.minimum(contact[a:b], max(contact[i], LOW - 0.01) + 0.04 * STEP * np.abs(at[a:b] - i))
+            contact[low] = np.minimum(contact[low], over[low] - 0.12)
         ok = T.good & (contact >= LOW)
         for a, b in S_runs(ok):
-            idx = np.unique(np.r_[np.arange(a, b, int(WIRE_STEP / STEP)), b - 1])
+            idx = np.unique(np.r_[np.arange(a, b, int(WIRE_STEP / STEP)), b - 1,
+                                    a + np.flatnonzero(contact[a:b] < CONTACT - 1e-6)])
             if len(idx) < 2:
                 continue
             c = [(*T.pts[i], T.z[i] + contact[i]) for i in idx]
@@ -765,7 +796,7 @@ def _buffers(mesh, tracks, grid, ground, mouths=()):
     return n
 
 
-def build(ways, areas, rail_meshes, roads, index, ground, rings, dsm=None, log=print) -> Mesh:
+def build(ways, areas, rail_meshes, roads, index, ground, rings, dsm=None, log=print, nodes=(), signs=None) -> Mesh:
     """rail_meshes: the meshes the rails were built into. rings: building outlines. dsm(x, y): surface model."""
     mesh = Mesh()
     top = RailTop(rail_meshes)
@@ -784,8 +815,13 @@ def build(ways, areas, rail_meshes, roads, index, ground, rings, dsm=None, log=p
         for it in v:
             (trams if it[4] else heavy).add(it[0], it)
     n_plat = _platforms(mesh, ways, areas, grid, roads, index, ground)
-    sh, n_masts, n_portals = _heavy(mesh, tracks, heavy, roads, index, ground, houses)
-    st, n_poles, n_walls = _trams(mesh, tracks, trams, roads, index, ground, houses, dsm)
+    from . import stops            # (before the poles: they keep off the platforms)
+    kit, plates = stops.build(nodes, tracks, grid, S.SPACE, ground, houses, log)
+    mesh.extend(kit)
+    if signs is not None:
+        signs.extend(plates)
+    sh, n_masts, n_portals = _heavy(mesh, tracks, heavy, roads, index, ground, houses, grid)
+    st, n_poles, n_walls = _trams(mesh, tracks, trams, roads, index, ground, houses, dsm, grid)
     km = _wires(mesh, tracks, sh, st, roads, index) / 1000
     n_wag = _parked(mesh, tracks, grid, roads, index, ground)
     mouths = [np.asarray(w.pts[e], float) for w in ways if w.tags.get("railway") and len(w.pts) > 1

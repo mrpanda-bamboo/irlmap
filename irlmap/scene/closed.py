@@ -243,3 +243,100 @@ def _rows(m):
     for i in np.flatnonzero(m.any(axis=1)):
         d = np.diff(np.concatenate([[0], m[i].astype(int), [0]]))
         yield from ((i, a, b) for a, b in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
+
+
+FOOT_MIN = 0.03      # m between the lower end of a wall and the ground: an opening one can look into
+FOOT_MAX = 6.5       # m: a wall ending higher up belongs to something else
+FOOT_STEP = 1.2      # m of wall looked at in one piece
+FOOT_IN = 0.3        # m the new wall reaches into the ground
+
+
+def feet_down(chunks, ground, road_at, log=print) -> int:
+    """House walls that end above the finished ground are carried down to it. The survey leaves walls out, and squares
+    and streets lie lower than its ground: one looked into the hollow house at the foot of the wall (user feedback).
+    chunks: {key: (mesh, offset)}; ground: finished surfaces (n, 3, 3); road_at(points (n, 3)) -> bool: over a
+    carriageway, where the opening is the way through."""
+    from .. import native
+    if native.lib is None or not len(ground):
+        return 0
+    base = np.r_[ground[0, 0, :2], 0.0]
+    whole, parts = [np.asarray(ground, float)], []
+    for mesh, off in chunks.values():
+        for mat, part in mesh.parts.items():
+            if not len(part.indices) or not mat.startswith(("irl_wall", "irl_roof", "irl_plinth")):
+                continue
+            I = np.asarray(part.indices, int).reshape(-1, 3)
+            T = (np.asarray(part.positions, float) + [*off, 0.0])[I]
+            whole.append(T)
+            if mat.startswith("irl_wall"):
+                parts.append((mesh, mat, part, off, I, T))
+    allt = np.concatenate(whole)
+    bvh = native.Bvh((allt - base).astype(np.float32), np.ones(len(allt), np.uint8))
+    done, metres = 0, 0.0
+    for mesh, mat, part, off, I, T in parts:
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+        K = np.round(T * 20).astype(np.int64) @ np.array([73856093, 19349663, 83492791])
+        nxt, last = [1, 2, 0], [2, 0, 1]
+        k0, k1 = K.ravel(), K[:, nxt].ravel()
+        _, inv, cnt = np.unique(np.column_stack([np.minimum(k0, k1), np.maximum(k0, k1)]), axis=0, return_inverse=True,
+                                return_counts=True)
+        A, B, C = T.reshape(-1, 3), T[:, nxt].reshape(-1, 3), T[:, last].reshape(-1, 3)
+        N = np.repeat(n, 3, axis=0)
+        ln = np.linalg.norm((B - A)[:, :2], axis=1)
+        e = np.flatnonzero((cnt[inv.ravel()] == 1) & (np.abs(N[:, 2]) < 0.3) & (ln > 0.1)
+                           & (np.abs(B[:, 2] - A[:, 2]) < 0.6 * ln) & (C[:, 2] > np.maximum(A[:, 2], B[:, 2]) - 0.01))
+        if not len(e):
+            continue
+        uv = np.asarray(part.uvs, float)[I].reshape(-1, 2)
+        m = np.maximum(np.ceil(ln[e] / FOOT_STEP).astype(int), 1)
+        r = np.repeat(np.arange(len(e)), m)
+        i = np.arange(len(r)) - np.repeat(np.r_[0, np.cumsum(m)[:-1]], m)
+        ee = e[r]
+        D = B[ee] - A[ee]
+        P, Q = A[ee] + D * (i / m[r])[:, None], A[ee] + D * ((i + 1) / m[r])[:, None]
+        h = N[ee] * [1, 1, 0]
+        h /= np.maximum(np.linalg.norm(h, axis=1, keepdims=True), 1e-9)
+        drop = np.zeros((len(r), 3))
+        for j, f in enumerate((0.06, 0.5, 0.94)):
+            q = P + (Q - P) * f
+            t, hit, _ = bvh.cast(q + h * 0.06 + [0, 0, 0.02] - base, (0, 0, -1), FOOT_MAX + 1)
+            g = np.where(hit >= 0, t - 0.02, 0.0)
+            drop[:, j] = np.where(g <= FOOT_MAX, np.maximum(g, 0.0), 0.0)
+            shut = drop[:, j] < FOOT_MIN
+            for k in (0.15, 0.5, 0.85):                # (another wall already there, a hand behind or in front)
+                t, hit, _ = bvh.cast(q + h * 0.25 - np.column_stack([np.zeros((len(q), 2)), drop[:, j] * k]) - base, -h, 0.6)
+                shut |= hit >= 0
+            # (an arcade or a storey standing out: the opening has a ceiling right behind the wall, nothing to look into)
+            up, hit, _ = bvh.cast(q - h * 0.4 - [0, 0, 0.15] - base, (0, 0, 1), 1.0)
+            shut |= (hit >= 0) & (drop[:, j] > 1.0)
+            drop[shut, j] = 0.0
+        deep = drop.max(axis=1)
+        # the edge of a roof is no wall: a low band high over the ground (platform roofs, porches) stays as it is
+        deep[deep > np.maximum(C[ee, 2] - np.minimum(A[ee, 2], B[ee, 2]), 0.4)] = 0.0
+        k = np.flatnonzero(deep > FOOT_MIN)
+        if not len(k):
+            continue
+        mid = (P[k] + Q[k]) / 2 - np.column_stack([np.zeros((len(k), 2)), deep[k]])
+        k = k[~np.asarray(road_at(mid), bool)]
+        for a in k.tolist():
+            x = ee[a]
+            u0, u1, u2 = uv[x], uv[x - x % 3 + (x % 3 + 1) % 3], uv[x - x % 3 + (x % 3 + 2) % 3]
+            M = np.array([B[x] - A[x], C[x] - A[x], N[x]])
+            if abs(np.linalg.det(M)) < 1e-6:
+                continue
+            G = np.linalg.solve(M, np.array([u1 - u0, u2 - u0, [0.0, 0.0]]))      # (the wall's own texture goes on)
+            low = deep[a] + FOOT_IN
+            quad = np.array([P[a], Q[a], Q[a] - [0, 0, low], P[a] - [0, 0, low]])
+            t = [tuple(v) for v in (u0 + (quad - A[x]) @ G).tolist()]
+            q = [tuple(v) for v in (quad - [*off, 0.0]).tolist()]
+            for tri in ((0, 1, 2), (0, 2, 3)):
+                p = [q[c] for c in tri]
+                if np.dot(np.cross(np.subtract(p[1], p[0]), np.subtract(p[2], p[0])), h[a]) < 0:
+                    tri = tri[::-1]
+                mesh.add_tri(mat, [q[c] for c in tri], tuple(h[a]), [t[c] for c in tri])
+            done += 1
+            metres += float(np.linalg.norm((Q[a] - P[a])[:2]))
+    if done:
+        log(f"Buildings: {metres:.0f} m of house walls ended above the ground and were carried down to it")
+    return done

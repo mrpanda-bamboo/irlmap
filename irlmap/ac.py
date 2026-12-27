@@ -474,7 +474,7 @@ def write_app_config(app: str, config: dict) -> None:
 
 
 def launch(track: str, car: str, skin: str, *, driver="Driver", time_of_day_min=13 * 60,
-           weather="3_clear", layout="", cinematic=True, keyboard=False, vr=None, session=None, hud=None,
+           weather="clear", layout="", cinematic=True, keyboard=False, vr=None, session=None, hud=None,
            keys=None, traffic=None, traffic_level=""):
     """Write race.ini for a practice session and start acs.exe (Steam must be running).
 
@@ -485,6 +485,7 @@ def launch(track: str, car: str, skin: str, *, driver="Driver", time_of_day_min=
     that the irlmap Traffic app drives as road traffic (they need AC_PIT_k places on the track)."""
     ses = {**SESSION_DEFAULTS, **(session or {})}
     from . import quiet
+    from . import weather as weathers_
     quiet.restore(cfg_dir())   # (a killed test run may have left the sound off)
     fixed = repair_cfg()   # a crash may have left video.ini etc. full of zero bytes
     if fixed:
@@ -500,6 +501,9 @@ def launch(track: str, car: str, skin: str, *, driver="Driver", time_of_day_min=
         if vr is not None:
             set_vr(vr)
         hide_crew()
+        write_app_config("irlmap_weather", weathers_.app_config(weather))
+        if weathers_.repair(cfg_dir() / "extension", ac_root()):
+            print("Weather: the selected weather script is not installed, back to the one of the patch", flush=True)
     except OSError:
         pass   # never block the start because of an optional extra
     cfg = cfg_dir()
@@ -541,15 +545,13 @@ SUN_ANGLE={sun_angle:.1f}
 TIME_MULT={int(ses["time_mult"])}
 CLOUD_SPEED=0.2
 
-[WEATHER]
-NAME={weather}
-
+{weathers_.race_ini(weather)}
 [TEMPERATURE]
 AMBIENT={int(ses["ambient"])}
 ROAD={int(ses["ambient"]) + 6}
 
 [DYNAMIC_TRACK]
-SESSION_START={int(ses["grip"])}
+SESSION_START={weathers_.grip(weather, int(ses["grip"]))}
 RANDOMNESS=0
 LAP_GAIN=1
 SESSION_TRANSFER=100
@@ -792,11 +794,6 @@ def last_log_lines(n=40) -> list[str]:
     if not p.exists():
         return []
     return p.read_text(encoding="utf-8", errors="ignore").splitlines()[-n:]
-
-
-def weathers() -> list[str]:
-    root = ac_root() / "content" / "weather"
-    return sorted(p.name for p in root.iterdir() if p.is_dir()) if root.exists() else ["3_clear"]
 
 
 def read_ini(path: Path) -> configparser.ConfigParser:

@@ -101,6 +101,33 @@ def _min_filter(a, half):
     return out
 
 
+class Tracks:
+    """Where trams run: a footway laid over the rails hid them under a kerb. Two sets: on bridges, on the ground."""
+
+    def __init__(self, ways):
+        from . import tracks as K
+        self.cells = {True: {}, False: {}}
+        for w in ways:
+            if K.usable(w) and K.in_street(w):
+                c = self.cells[K.on_bridge(w)]
+                for p in R.resample(np.asarray(w.pts, float), 1.0):
+                    c.setdefault((int(p[0] // 4), int(p[1] // 4)), []).append(p)
+
+    def near(self, pts, bridge, room=1.35):
+        """True where a track axis lies within room of a point."""
+        c, out = self.cells[bridge], np.zeros(len(pts), bool)
+        for i, p in enumerate(pts) if c else ():
+            x, y = int(p[0] // 4), int(p[1] // 4)
+            q = [v for a in (-1, 0, 1) for b in (-1, 0, 1) for v in c.get((x + a, y + b), ())]
+            out[i] = bool(q) and np.hypot(*(np.array(q) - p).T).min() < room
+        return out
+
+    def across(self, a, b, bridge):
+        """True where a track runs over the strip from points a to b."""
+        n = max(int(np.ceil(np.linalg.norm(b - a, axis=1).max(initial=0.0) / 0.9)), 1)
+        return np.logical_or.reduce([self.near(a + (b - a) * f, bridge) for f in np.linspace(0, 1, n + 1)])
+
+
 def _wants_walk(r, side):
     """side: +1 left, -1 right of the travel direction."""
     if r.sidewalk:
@@ -120,11 +147,12 @@ def build(roads, index, ground, building_rings, paved=None, log=print, osm_ways=
     mesh.osm_rails = _osm_rails(roads, index, rails_osm, ground)      # (built with the others: guardrails.build)
     bix = [k for k, o in enumerate(roads) if o.bridge and not o.tunnel and o.z is not None and len(o.pts) > 1]
     decks = validate.Carriageways(roads, bix, inset=0.0) if bix else None
+    trams = Tracks(osm_ways)
     ends = []                      # open ends of the footways: joined round the corner or ramped down
     for ri, r in enumerate(roads):
         r.walks = {}
         if r.bridge and not r.tunnel and r.z is not None and r.surface == "asphalt" and len(r.pts) >= 4:
-            walk_m += _deck_walks(mesh, roads, index, ri, r, grid, cell, decks)
+            walk_m += _deck_walks(mesh, roads, index, ri, r, grid, cell, decks, trams)
         if r.bridge or r.ring or r.z is None or r.surface != "asphalt" or r.priority < 2 or len(r.pts) < 8:
             continue
         d = r.dirs()
@@ -140,7 +168,7 @@ def build(roads, index, ground, building_rings, paved=None, log=print, osm_ways=
             out = side * left
             edge_z = R.section(roads, index, ri, np.arange(len(r.pts)), np.array([side]))[1][:, 0]
             if _wants_walk(r, side):
-                walk_m += _sidewalk(mesh, roads, index, ri, r, out, d, s, edge_z, keep, ground, grid, cell, ends)
+                walk_m += _sidewalk(mesh, roads, index, ri, r, out, d, s, edge_z, keep, ground, grid, cell, ends, trams)
             offs = r.hw + np.array([VERGE[0], 0.5 * (VERGE[0] + VERGE[1]), VERGE[1]])
             ring = r.pts[:, None, :] + out[:, None, :] * offs[None, :, None]       # (n, 3, 2)
             flat = ring.reshape(-1, 2)
@@ -241,7 +269,7 @@ def _osm_rails(roads, index, ways, ground, reach=4.0):
     return built
 
 
-def _sidewalk(mesh, roads, index, ri, r, out, d, s, edge_z, allowed, ground, grid, cell, ends) -> int:
+def _sidewalk(mesh, roads, index, ri, r, out, d, s, edge_z, allowed, ground, grid, cell, ends, trams=None) -> int:
     """Kerb + footway on one side of road r (out = unit vectors to that side). Returns metres built.
     The open ends are added to `ends` (see _join_ends)."""
     n = len(r.pts)
@@ -264,6 +292,8 @@ def _sidewalk(mesh, roads, index, ri, r, out, d, s, edge_z, allowed, ground, gri
     # Streets cut the footway; driveways and tracks cross it over a lowered kerb.
     street = _covered(roads, index, ri, outer, margin=0.2, min_prio=3) | \
         _covered(roads, index, ri, top, margin=0.2, min_prio=3)
+    if trams is not None:
+        street |= trams.across(inner, outer, False)
     drive = _covered(roads, index, ri, outer, margin=0.6) | _covered(roads, index, ri, top, margin=0.6)
     drive = (np.convolve(drive.astype(float), np.ones(5))[2:2 + n] > 0) & ~street
     kerb = np.where(drive, KERB_LOW, KERB)
@@ -379,7 +409,7 @@ def _join_ends(mesh, roads, index, ends) -> int:
     return n
 
 
-def _deck_walks(mesh, roads, index, ri, r, grid, cell, decks=None) -> int:
+def _deck_walks(mesh, roads, index, ri, r, grid, cell, decks=None, trams=None) -> int:
     """Footways on a bridge deck in a village, where the street has sidewalks: kerb and footway on
     the deck, the parapet stands beyond them (r.walks, see roads.bridge_structures)."""
     n = len(r.pts)
@@ -408,6 +438,8 @@ def _deck_walks(mesh, roads, index, ri, r, grid, cell, decks=None) -> int:
             # strip in the middle of the Hardbruecke)
             for w_ in (0.0, 0.5 * WALK, WALK, 3.0, 5.0, 7.0):
                 other |= bridges._level_blocked(decks, roads, ri, r.pts + out * (hw + w_), edge_z)
+        if trams is not None:
+            other |= trams.across(r.pts + out * hw, r.pts + out * (hw + WALK), True)
         for run in R._runs(~other):           # no loose bits
             if s[run.stop - 1] - s[run.start] < 10.0 and (run.start > 0 or run.stop < n):
                 other[run] = True

@@ -25,6 +25,9 @@ local function readJson(path)
 end
 
 local course = readJson(ac.getTrackDataFilename('irlmap_course.json'))
+-- An area is a town with many streets: no line, no arch and no lap until start and finish are set in the launcher
+-- (user feedback). The file then only holds the loop the traffic uses.
+if course and course.loop and not course.custom then course = nil end
 local fuelData = readJson(ac.getTrackDataFilename('irlmap_fuel.json'))
 local config = readJson(DIR .. '/config.json') or {}
 local autoOpen = config.auto_open ~= false

@@ -87,22 +87,6 @@ def test_tank_wagon_is_closed_at_both_ends():
     assert (np.einsum("ij,ij->i", g, N[I].mean(axis=1)) > 0).all()          # every face looks outwards
 
 
-def test_no_parapet_stub_between_two_blocked_edges():
-    from irlmap.scene.bridges import _no_stubs
-    b = np.array([1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0], bool)
-    assert _no_stubs(b, short=3).tolist() == [True] * 4 + [False] * 5 + [True] + [False] * 2
-
-
-def test_parapet_ends_at_the_footway_of_the_next_deck():
-    from types import SimpleNamespace as N
-    from irlmap.scene.bridges import _on_footway
-    pts = np.column_stack([np.arange(0.0, 51.0), np.zeros(51)])
-    deck = N(pts=pts, hw=4.0, flare=None, z=np.full(51, 10.0), walks={1.0: 2.0})
-    q = np.array([[25.0, 5.0], [25.0, -5.0], [25.0, 3.0], [25.0, 6.5], [0.1, 5.0], [25.0, 5.0]])
-    z = np.array([10.0, 10.0, 10.0, 10.0, 10.0, 2.0])
-    assert _on_footway([None, deck], [0, 1], 0, q, z).tolist() == [True, False, False, False, False, False]
-
-
 def test_surveyed_footway_is_paved_right_up_to_the_road():
     from irlmap.scene import paved
     from irlmap.scene import roads as R

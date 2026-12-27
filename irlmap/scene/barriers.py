@@ -201,8 +201,16 @@ def _shelter(mesh, roads, index, ground, p, force=False):
     z0 = float(max(zs))
     if z0 - min(zs) > 1.2:
         return False          # (on the edge of a bank or wall)
+    hut(mesh, c, d, out, float(min(zs)), z0)
+    return True
+
+
+def hut(mesh, c, d, out, zlow, z0, width=4.0, depth=1.5):
+    """The shelter itself: front edge centred on c, open towards -out, on ground between zlow and z0."""
+    W, D, H = width, depth, 2.4
+    corners = [c - d * W / 2, c + d * W / 2, c + d * W / 2 + out * D, c - d * W / 2 + out * D]
     # floor slab (the stop stands on its own little platform, no gap to a sloping verge)
-    _box(mesh, "irl_concrete", c + out * D / 2, d, out, W + 0.6, D + 0.6, float(min(zs)) - 0.5, z0 + 0.08)
+    _box(mesh, "irl_concrete", c + out * D / 2, d, out, W + 0.6, D + 0.6, zlow - 0.5, z0 + 0.08)
     z0 += 0.08
     back = (corners[3], corners[2])
     for a, b, nrm in ((back[0], back[1], -out), (corners[0], corners[3], -d), (corners[1], corners[2], d)):
@@ -221,7 +229,6 @@ def _shelter(mesh, roads, index, ground, p, force=False):
     _box(mesh, "irl_d_wood", c + out * (D - 0.35), d, out, W * 0.55, 0.38, z0 + 0.42, z0 + 0.47)
     for sgn in (-1.0, 1.0):
         _box(mesh, "rs_metal", c + out * (D - 0.35) + d * sgn * W * 0.22, d, out, 0.05, 0.3, z0, z0 + 0.42)
-    return True
 
 
 def _box(mesh, mat, c, d, n, length, depth, z0, z1):
@@ -463,13 +470,56 @@ def _beside_walls(p, z, tris, near=1.6):
     return [(p[i:j], z[i:j]) for i, j in e if j - i >= 3]
 
 
-def build(ways, nodes, roads, index, ground, log=print, areas=(), pumps=None, houses=None, roofs3d=None, built_walls=None):
+def _split(p, z, ok):
+    e = np.flatnonzero(np.diff(np.r_[0, np.asarray(ok, int), 0])).reshape(-1, 2)
+    return [(p[i:j], z[i:j]) for i, j in e if j - i >= 2]
+
+
+def _off_rails(p, z, rails, room=2.2):
+    """The pieces of a line that keep off every track (walls stood across the rails)."""
+    if not len(rails):
+        return [(p, z)]
+    lo, hi = p.min(axis=0) - room, p.max(axis=0) + room
+    t = rails[((rails >= lo) & (rails <= hi)).all(axis=1)]
+    if not len(t):
+        return [(p, z)]
+    return _split(p, z, np.hypot(*(p[:, None] - t[None]).transpose(2, 0, 1)).min(axis=1) > room)
+
+
+def _with_reason(p, z, kind, ground, paved_at, beside=1.6, step=0.45):
+    """A mapped wall stands where it holds up ground or bounds a garden. On an even paved square a line in the map is
+    mostly the edge of a stair or a ramp the model does not have: walls crossed each other round a bus stop."""
+    d = np.gradient(p, axis=0)
+    d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+    n = np.column_stack([-d[:, 1], d[:, 0]]) * beside
+    a, b = p + n, p - n
+    dz = np.abs(_ground(ground, a) - _ground(ground, b))
+    ok = ~(dz < step)
+    if kind == "wall":
+        both = np.zeros(len(p), bool) if paved_at is None else paved_at(*a.T) & paved_at(*b.T)
+        ok |= ~both
+    # (short interruptions stay closed, single posts of a wall are left out)
+    for r in R._runs(~ok):
+        if r.start > 0 and r.stop < len(ok) and r.stop - r.start <= 2:
+            ok[r] = True
+    for r in R._runs(ok):
+        if r.stop - r.start < 3 and not ok.all():
+            ok[r] = False
+    return _split(p, z, ok)
+
+
+def build(ways, nodes, roads, index, ground, log=print, areas=(), pumps=None, houses=None, roofs3d=None, built_walls=None,
+          paved_at=None):
     """pumps: optional list that receives (x, y, z) of every fuel pump built. houses: building
     footprints (petrol station canopies keep clear of them)."""
     from . import validate
     mesh = Mesh()
     walls = hedges = fences = 0.0
     decks = None
+    rails = [R.resample(np.asarray(w.pts, float), 1.0) for w in ways
+             if w.tags.get("railway") in ("rail", "tram", "light_rail", "narrow_gauge") and len(w.pts) > 1
+             and w.tags.get("tunnel") in (None, "no")]
+    rails = np.concatenate(rails) if rails else np.zeros((0, 2))
     for w in ways:
         b = w.tags.get("barrier")
         if b not in ("wall", "retaining_wall", "hedge", "fence", "handrail") or len(w.pts) < 2:
@@ -483,7 +533,9 @@ def build(ways, nodes, roads, index, ground, log=print, areas=(), pumps=None, ho
             z0 = _ground(ground, p0)
             if np.isnan(z0).any():
                 continue
-            pieces = _off_decks(p0, z0, decks, hb)
+            pieces = [q for p, z in _off_decks(p0, z0, decks, hb) for q in _off_rails(p, z, rails)]
+            if b in ("wall", "retaining_wall"):
+                pieces = [q for p, z in pieces for q in _with_reason(p, z, b, ground, paved_at)]
             if b in ("wall", "retaining_wall"):
                 pieces = [q for p, z in pieces for q in _beside_walls(p, z, built_walls)]
             for p, z in pieces:

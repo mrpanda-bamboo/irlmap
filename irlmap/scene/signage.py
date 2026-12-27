@@ -30,7 +30,7 @@ PLACE_KINDS = ("city", "town", "village", "suburb", "hamlet")
 
 # sign atlas (4 x 4 cells of 256 px): index -> drawing
 SIGN_CELLS = {"give_way": 0, "stop": 1, "crossing": 2, "keep_right": 3, "end": 4,
-              20: 5, 30: 6, 40: 7, 50: 8, 60: 9, 70: 10, 80: 11, 100: 12, 120: 13, "bus": 14, "back": 15}
+              20: 5, 30: 6, 40: 7, 50: 8, 60: 9, 70: 10, 80: 11, 100: 12, 120: 13, "tram": 14, "back": 15}
 
 
 def _font(size, bold=True):
@@ -87,12 +87,16 @@ def sign_atlas() -> Image.Image:
             d.ellipse([x + 8, y + 8, x + 248, y + 248], fill=red)
             d.ellipse([x + 36, y + 36, x + 220, y + 220], fill=white)
             d.text((x + 128, y + 132), str(v), font=_font(104 if v < 100 else 84), fill=black, anchor="mm")
-    # bus stop (Swiss "H" stop sign: yellow plate, green ring with a green H)
+    # tram stop: blue plate, the front of a white tram
     x, y = cell(14)
-    green = (0, 122, 61)
-    d.rectangle([x + 8, y + 8, x + 248, y + 248], fill=(250, 204, 0))
-    d.ellipse([x + 40, y + 40, x + 216, y + 216], outline=green, width=16)
-    d.text((x + 128, y + 130), "H", font=_font(118), fill=green, anchor="mm")
+    d.rectangle([x, y, x + 255, y + 255], fill=blue)
+    d.line([(x + 98, y + 34), (x + 158, y + 34)], fill=white, width=8)
+    d.line([(x + 128, y + 34), (x + 128, y + 56)], fill=white, width=8)
+    d.rounded_rectangle([x + 72, y + 54, x + 184, y + 206], radius=22, fill=white)
+    d.rounded_rectangle([x + 88, y + 84, x + 168, y + 142], radius=8, fill=blue)
+    for k in (100, 156):
+        d.ellipse([x + k - 9, y + 164, x + k + 9, y + 182], fill=blue)
+    d.line([(x + 60, y + 224), (x + 196, y + 224)], fill=white, width=8)
     x, y = cell(15)
     d.rectangle([x, y, x + 255, y + 255], fill=(138, 140, 142))
     return img
@@ -486,9 +490,30 @@ def _dir(r, si):
 
 
 # -- elements --------------------------------------------------------------------------------------
+def _join_zebras(mesh, roads, index, done, new, reach=9.0):
+    """The bars between two halves of one crossing: a street with tram tracks in its middle is two carriageways,
+    and the zebra stopped at the tracks (user feedback)."""
+    c, d, hw, ln, level = new
+    left = np.array([-d[1], d[0]])
+    for c1, d1, hw1, _, level1 in done:
+        off, al = float((c1 - c) @ left), float((c1 - c) @ d)
+        gap = abs(off) - hw - hw1
+        if abs(d @ d1) < 0.94 or not 0.6 < gap < reach or abs(level1 - level) > 0.6 or abs(al) > 5.0:
+            continue
+        sg = np.sign(off)
+        k = max(1, int(round((gap + 0.5) / 1.0)) - 1)
+        for j in range(k):
+            o = hw + 0.5 + (gap - 1.0 - ZEBRA_BAR) * (j / (k - 1) if k > 1 else 0.5)
+            f = (o + ZEBRA_BAR / 2 + 0.0) / abs(off)
+            a = c + left * sg * o + d * (al * f - ln / 2)
+            _paint_quad(mesh, "rs_paint_yellow", roads, index, [a, a + left * sg * ZEBRA_BAR,
+                        a + left * sg * ZEBRA_BAR + d * ln, a + d * ln], sub=2, level=level + (level1 - level) * f)
+
+
 def _zebras(mesh, roads, index, ground, nodes, out=None):
     """out: list that gets (centre, direction of the road, length along the road) per painted crossing."""
     n = 0
+    done = []
     for nid, tags, p in nodes:
         if tags.get("highway") != "crossing" and "crossing" not in tags:
             continue
@@ -518,6 +543,9 @@ def _zebras(mesh, roads, index, ground, nodes, out=None):
             ok |= _paint_quad(mesh, "rs_paint_yellow", roads, index, q, sub=2, level=r.z[si] + (r.z[si + 1] - r.z[si]) * t)
         if ok:
             n += 1
+            level = r.z[si] + (r.z[si + 1] - r.z[si]) * t
+            _join_zebras(mesh, roads, index, done, (c, d, hw, ln, level))
+            done.append((c, d, hw, ln, level))
             if out is not None:
                 out.append((c, d, ln))
             # crossing signs on both sides, facing the traffic that comes towards the crossing

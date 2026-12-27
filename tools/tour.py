@@ -105,7 +105,7 @@ def build(req_file):
     print(f"built {track_dir.name} in {time.time() - t0:.0f} s, {len(shots)} photo spots planned")
 
 
-def shoot(track, car=None, timeout=900, only=None, tag="", weather="3_clear"):
+def shoot(track, car=None, timeout=900, only=None, tag="", weather="clear"):
     """only: shot name prefixes (e.g. ["03", "08"]); tag: photos go to a sub folder."""
     if ac.is_running():   # (the owner may be driving: a second AC fails with "Steam API has failed")
         raise SystemExit("Assetto Corsa is running: not starting a photo tour")

@@ -86,14 +86,14 @@ class Net:
         k = int(d.argmin())
         return k, float(d[k])
 
-    def route(self, a: int, b: int):
+    def route(self, a: int, b: int, frm: int = -1):
         """Point indices of the best way from a to b, None if there is none. Turning on the spot costs UTURN."""
         P, goal = self.P, self.P[b]
 
         def h(k):
             return math.dist(P[k], goal)
-        best, came = {(a, -1): 0.0}, {(a, -1): None}
-        heap = [(h(a), 0.0, a, -1)]
+        best, came = {(a, frm): 0.0}, {(a, frm): None}
+        heap = [(h(a), 0.0, a, frm)]
         while heap:
             _, g, k, frm = heapq.heappop(heap)
             if g > best.get((k, frm), math.inf):
@@ -121,6 +121,19 @@ class Net:
                     came[st] = (k, frm)
                     heapq.heappush(heap, (g + c + h(m), g + c, m, prev))
         return None
+
+    def route_via(self, ends):
+        """The way through all points of ends in their order (a point is passed in the direction the way comes, so
+        there is no turning at it unless nothing else is possible)."""
+        path = []
+        for a, b in zip(ends, ends[1:]):
+            if a == b:
+                continue
+            leg = self.route(a, b, path[-2] if len(path) > 1 else -1)
+            if not leg:
+                return None
+            path += leg[1:] if path else leg
+        return path or None
 
     def line(self, path):
         """(xyz every ailine.STEP m, half widths) along a way: rounded at the corners, straight between."""

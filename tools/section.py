@@ -3,7 +3,10 @@ coordinates as the whole track: a fix can be judged after a minute instead of a 
 
 usage: py tools/section.py tools/<request>.json <name> <x,y> [<x,y> ...] [r=160]
 full=1: roads of the whole map (about 2 min more): heights, laps and lanes exactly as in the full build.
+snap=1: like full=1, but the finished roads are kept in <request>.roads.pkl and used again (delete it after a change
+in roads.py): the next pieces take about a minute.
 roads=1: only the roads (about 40 s), pickled to <name>.pkl there as (region, roads, index) to look into.
+probe=<script.py>: stops at the trams and runs the script there (names: ways roads index ground surf net K).
 then:  py tools/track_sim.py sec:<name>     (lanes that leave the piece are reported as holes there)
        py tools/render.py sec:<name> out.jpg "at:x,y,20" """
 
@@ -68,9 +71,29 @@ def main():
             out.write_bytes(pickle.dumps((region, roads, index)))
             log(f"DONE {out}")
             return
-        if kw.get("full"):          # the roads (and so laps, lanes, heights) of the whole map, the ground of the piece
+        if kw.get("snap"):
+            import pickle
+            keep = OUT / f"{Path(req_file).stem}.roads.pkl"
+            if not keep.exists():
+                got = pipeline.road_stage(whole.get("r") or pipeline._region_for(req, log, pipeline.Progress(None, None)) and whole["r"],
+                                          pipeline._region_for(req, log, pipeline.Progress(None, None))[1], log, pipeline.Progress(None, None))
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                keep.write_bytes(pickle.dumps(got))
+                log(f"Roads kept in {keep}")
+                del got
+            pipeline.road_stage = lambda *a: pickle.loads(keep.read_bytes())
+        elif kw.get("full"):          # the roads (and so laps, lanes, heights) of the whole map, the ground of the piece
             stage = pipeline.road_stage
             pipeline.road_stage = lambda region, ways, log, prog: stage(whole["r"], ways, log, prog)
+        if kw.get("probe"):           # a script run with the arguments of tram.build, then the end
+            from irlmap.scene import tram
+
+            def look(ways, roads, index, ground, pave_mesh, deck=None, log=print, net=None, plates=None):
+                from irlmap.scene import signage, tracks as K
+                surf = K.Surfaces(signage._drawn(roads, index), signage.DrawnSurface(None, None, meshes=[pave_mesh]))
+                exec(compile(Path(kw["probe"]).read_text(encoding="utf-8"), kw["probe"], "exec"), dict(locals()))
+                raise SystemExit
+            tram.build = look
         scene = pipeline.build(req, log)
         out = OUT / name
         assetto.export(scene, out, log=log)

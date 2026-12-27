@@ -52,6 +52,12 @@ STATION_FEATURES = """
 """
 
 
+TRAM_FEATURES = """
+  node["railway"="tram_stop"]{f};
+  node["public_transport"="stop_position"]["tram"="yes"]{f};
+"""
+
+
 @dataclass
 class Way:
     id: int
@@ -228,5 +234,13 @@ def load_region(region: Region, log=print) -> OsmData:
             osm.areas += [a for a in more.areas if a.id not in have[1]]
         except Exception as exc:       # (platforms are an extra: the track is built without them)
             log(f"Station platforms not loaded: {exc}")
+    if any(w.tags.get("railway") == "tram" for w in osm.ways):
+        try:
+            more = parse(overpass("[out:json][timeout:300];\n(" + TRAM_FEATURES.replace("{f}", f) + ");\nout geom;", log),
+                         region.frame)
+            have = {n[0] for n in osm.nodes}
+            osm.nodes += [n for n in more.nodes if n[0] not in have]
+        except Exception as exc:
+            log(f"Tram stops not loaded: {exc}")
     log(f"OpenStreetMap: {len(osm.ways)} lines, {len(osm.areas)} areas")
     return osm

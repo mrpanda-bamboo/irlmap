@@ -243,6 +243,10 @@ def _left(pts):
 
 SIDE = (1.4, 2.0, 2.6, 3.2, 4.5, 6.0, 7.0)     # m beside a tram on a bridge: carriageways whose deck it shares
 MOUTH = 35.0             # m before a tunnel in which the ground may be the bank over its portal
+SKIP = 0.5               # cost of a point on a bridge without a height
+NO_END = 6.0             # cost of a bridge that does not come near the ground where its approach begins
+BANK = 14.0              # m behind the end of a bridge
+LOOK = 12                # points without a height in a row
 CLEAR_OF_GROUND = 1.5    # m the surface model / a road deck must stand above the ground to be the bridge
 
 
@@ -282,7 +286,12 @@ class Network:
         d[flat], w[flat] = on[flat], 5.0
         b = np.flatnonzero(bridge)
         if len(b):
+            free = np.zeros(n, bool)            # knots where a bridge ends and its approach begins
+            for wy, ids in zip(ways, g.ids):
+                if not on_bridge(wy):
+                    free[ids] = True
             zb, wb = self._bridge_heights(g.P[b], left[b], zg[b], tram[b], surf, deck)
+            zb, wb = self._one_line(b, zb, wb, free, surf, deck)
             zb = np.where(street[b], zb, np.where(wb > 2, zb, zb + 0.1))
             d[b], w[b] = zb, wb
         dark = self._mouths(d, w, holes)
@@ -393,6 +402,75 @@ class Network:
         road = np.isfinite(top) & ~(np.isfinite(sm) & (np.abs(sm - top) > 2.0) & ~(tram & (sm > top)))
         z = np.where(road, top, np.where(np.isfinite(sm), sm, zg))
         return z, np.where(road, 5.0, np.where(np.isfinite(sm), 1.0, 0.0))
+
+    def _one_line(self, b, zb, wb, free, surf, deck):
+        """The heights along a bridge that belong together. Where a tram ramp ends UNDER a road bridge the height above
+        a point is the other bridge: the line jumped 6 m up there and pulled the street behind it along (user
+        feedback). Every point may take the height found for it, the surface model or the ground (or none); the
+        cheapest way through without steps steeper than a track wins."""
+        g = self.g
+        pos = np.full(g.n, -1)
+        pos[b] = np.arange(len(b))
+        zb, wb = zb.copy(), wb.copy()
+        done = np.zeros(len(b), bool)
+        # (the ground right at a bridge's end may be the street below it: the approach a little further out counts)
+        bank = np.full(g.n, -np.inf)
+        for way, ids, s in zip(g.ways, g.ids, g.s):
+            if not on_bridge(way):
+                for e, near in ((ids[0], s < BANK), (ids[-1], s > s[-1] - BANK)):
+                    bank[e] = max(bank[e], float(self.zg[ids][near].max()))
+        for way, ids, s in zip(g.ways, g.ids, g.s):
+            if not on_bridge(way):
+                continue
+            k = pos[ids]
+            z0, zg = zb[k], self.zg[ids]
+            sm = np.array([_num(deck(float(x), float(y))) for x, y in g.P[ids]]) if deck is not None else np.full(len(k), np.nan)
+            low = surf.height(g.P[ids], zg)
+            # (a lower bridge under this one: trams often run between its carriageways, not on them)
+            under = np.full(len(k), np.nan)
+            left = _left(g.P[ids])
+            for off in (0.0, *SIDE):
+                for sg in (-1.0, 1.0):
+                    q = surf.height(g.P[ids] + left * sg * off, zg)
+                    under = np.where(np.isfinite(under), under, np.where((q > zg + 1.0) & ~(q > z0 - 2.5), q, np.nan))
+            C = np.column_stack([np.where(wb[k] > 0, z0, np.nan), sm, np.where(np.abs(low - zg) < 2.5, low, zg), under])
+            end = np.zeros(len(k), bool)
+            end[[0, -1]] = free[ids[[0, -1]]]
+            C[end, 2] = np.maximum(C[end, 2], bank[ids[end]])
+            U = np.column_stack([np.zeros(len(k)), np.full(len(k), 0.3), np.where(end, 0.0, 0.8), np.full(len(k), 0.1)])
+            # (its approach is no bridge: where one ends, it is near the ground, not on the bridge above)
+            U[end] += 3.0 * np.maximum(np.abs(C[end] - C[end][:, 2:3]) - 2.0, 0.0)
+            U[~np.isfinite(C)] = np.inf
+            steep = STEEPEST["tram"] if is_tram(way) else STEEPEST_RAIL
+            at = np.arange(len(k))
+            cost = U + (at * SKIP + (at > 0) * end[0] * NO_END)[:, None]
+            back = np.full((len(k), 4, 2), -1)
+            for i in range(1, len(k)):
+                for j in range(max(0, i - LOOK), i):
+                    over = np.maximum(np.abs(C[i][:, None] - C[j][None]) - steep * (s[i] - s[j]) - 0.15, 0.0)
+                    v = cost[j][None] + np.where(np.isfinite(over), 3.0 * over, np.inf) + (i - j - 1) * SKIP + U[i][:, None]
+                    m = v.argmin(axis=1)
+                    v = v[np.arange(4), m]
+                    better = v < cost[i]
+                    cost[i][better] = v[better]
+                    back[i][better] = np.column_stack([np.full(4, j), m])[better]
+            last = cost + ((len(k) - 1 - at) * SKIP + (at < len(k) - 1) * end[-1] * NO_END)[:, None]
+            if not np.isfinite(last).any():
+                continue
+            i, c = np.unravel_index(int(np.argmin(last)), last.shape)
+            pick = np.full(len(k), -1)
+            while i >= 0:
+                pick[i] = c
+                i, c = back[i, c]
+            for i, c in enumerate(pick):
+                if done[k[i]]:
+                    continue
+                done[k[i]] = True
+                if c < 0 or (c == 1 and np.isfinite(C[i, 0]) and abs(C[i, 0] - C[i, 1]) < 0.5):
+                    wb[k[i]] = 0.0 if c < 0 else wb[k[i]]
+                elif c:
+                    zb[k[i]], wb[k[i]] = C[i, c], (1.0 if c == 1 else 5.0)
+        return zb, wb
 
     def _ramps(self, d, w, bridge, tram):
         """Ground tracks behind a bridge come down from its height no steeper than GRADE."""

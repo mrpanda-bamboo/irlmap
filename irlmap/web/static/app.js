@@ -68,7 +68,7 @@ document.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => show(
 document.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => show(b.dataset.goto)));
 
 /* ---------- library ---------- */
-const state = { tracks: [], selected: null, cars: null, car: null, skin: null, time: 780, weather: "3_clear", watching: null, generator: 0, confirmDelete: true };
+const state = { tracks: [], selected: null, cars: null, car: null, skin: null, time: 780, weather: "clear", watching: null, generator: 0, confirmDelete: true };
 
 async function loadTracks(selectId) {
   state.tracks = await api("/api/tracks");
@@ -110,6 +110,8 @@ function selectTrack(id) {
        : `Built with an older version of irlmap. Build it again under New Track for the latest road and terrain fixes.`);
   $("rebuildBtn").hidden = !(t.request && t.request.mode);
   $("courseBtn").hidden = false; $("courseBtn").classList.toggle("area", t.mode !== "route");
+  $("courseBtn").textContent = t.mode === "route" ? "Start & finish" : "Set course";
+  $("routeBtn").hidden = !(t.mode === "route" && t.request && t.request.waypoints);
   $("dRebuild").hidden = $("rebuildBtn").hidden;
   document.dispatchEvent(new CustomEvent("irlmap:track", { detail: t }));
 }
@@ -125,6 +127,13 @@ async function rebuild() {
 }
 $("rebuildBtn").onclick = rebuild;
 $("dRebuild").onclick = rebuild;
+/* another way for a finished road: its points go back into the editor, the build replaces the track */
+$("routeBtn").onclick = () => {
+  const t = state.tracks.find((x) => x.id === state.selected), q = t?.request;
+  if (!q?.waypoints) return;
+  editJob({ title: t.title, track: t.id, params: { mode: "route", title: q.title || t.title, waypoints: q.waypoints, corridor: q.corridor_m || 250 } });
+  toast("Drag the points, click on the line to add one in between, then build again.", 6000);
+};
 $("folderBtn").onclick = () => post("/api/open-folder", { which: `track:${state.selected}` }).catch((e) => toast(e.message));
 
 $("deleteBtn").onclick = async () => {
@@ -138,12 +147,13 @@ $("deleteBtn").onclick = async () => {
 /* time and weather */
 const timeRange = $("timeRange");
 timeRange.oninput = () => { state.time = +timeRange.value; $("timeVal").textContent = hhmm(state.time); };
-const WEATHER_PICK = [["3_clear", "Clear"], ["4_mid_clear", "Clouds"], ["7_heavy_clouds", "Overcast"], ["1_heavy_fog", "Fog"]];
+const OLD_WEATHER = { "3_clear": "clear", "4_mid_clear": "few_clouds", "7_heavy_clouds": "overcast", "1_heavy_fog": "fog" };
 async function loadWeather() {
-  const avail = new Set(await api("/api/weathers"));
+  const all = await api("/api/weathers");
   const seg = $("weatherSeg");
   seg.innerHTML = "";
-  for (const [id, label] of WEATHER_PICK.filter(([id]) => avail.has(id))) {
+  if (!all.some((w) => w.id === state.weather)) state.weather = OLD_WEATHER[state.weather] || "clear";
+  for (const { id, label } of all) {
     const b = el("button", "", label);
     b.dataset.w = id;
     b.onclick = () => { state.weather = id; [...seg.children].forEach((c) => c.classList.toggle("on", c === b)); };
@@ -321,7 +331,7 @@ function initMap() {
     syncLayers();
   });
   map.on("click", (e) => {
-    if (create.mode === "route") addWaypoint(e.lngLat.lat, e.lngLat.lng);
+    if (create.mode === "route") { if (!insertOnRoute(e.lngLat)) addWaypoint(e.lngLat.lat, e.lngLat.lng); }
     else setCenter(e.lngLat.lat, e.lngLat.lng);
   });
 }
@@ -357,6 +367,32 @@ function syncLayers() {
   if (create.areaMarker) create.areaMarker.getElement().style.display = route ? "none" : "";
 }
 
+/* a click on the line puts a point in between instead of at the end */
+function insertOnRoute(p) {
+  const c = create.route?.coords;
+  if (create.waypoints.length < 2 || !c || !map || create.waypoints.length >= 10) return false;
+  const a = map.project([p.lng, p.lat]);
+  let best = -1, bd = 12;                                   // px
+  for (let i = 1; i < c.length; i++) {
+    const u = map.project([c[i - 1][1], c[i - 1][0]]), v = map.project([c[i][1], c[i][0]]);
+    const l2 = (v.x - u.x) ** 2 + (v.y - u.y) ** 2 || 1e-9;
+    const t = Math.max(0, Math.min(1, ((a.x - u.x) * (v.x - u.x) + (a.y - u.y) * (v.y - u.y)) / l2));
+    const d = Math.hypot(u.x + t * (v.x - u.x) - a.x, u.y + t * (v.y - u.y) - a.y);
+    if (d < bd) { bd = d; best = i; }
+  }
+  if (best < 0) return false;
+  let from = 0, k = 1;                                      // the leg it lies on: the points sit on the line in order
+  for (; k < create.waypoints.length - 1; k++) {
+    let bi = from, b = Infinity;
+    for (let i = from; i < c.length; i++) { const d = dist(c[i], [create.waypoints[k].lat, create.waypoints[k].lon]); if (d < b) { b = d; bi = i; } }
+    if (best <= bi) break;
+    from = bi;
+  }
+  create.ideaRoute = null;
+  create.waypoints.splice(k, 0, { lat: p.lat, lon: p.lng, label: `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}` });
+  renderWaypoints();
+  return true;
+}
 function addWaypoint(lat, lon, label) {
   if (create.waypoints.length >= 10) return toast("Up to 10 points");
   create.ideaRoute = null;
@@ -431,7 +467,7 @@ function updateBuildBtn() {
   const ok = create.mode === "route" ? create.route && create.route.length_m <= 30000 : !!create.center;
   $("buildBtn").disabled = !ok;
   $("createPreviewBtn").disabled = !ok;
-  $("buildBtn").textContent = create.editing ? "Update build" : "Build track";
+  $("buildBtn").textContent = create.editing ? (create.editing.track ? "Build again" : "Update build") : "Build track";
 }
 
 function clearCreate() {
@@ -664,8 +700,8 @@ $("buildBtn").onclick = async () => {
     ? { mode: "route", title, waypoints: create.waypoints.map((w) => [w.lat, w.lon]), corridor: create.corridor }
     : { mode: "area", title, center: create.center, size: create.size };
   try {
-    const { id } = create.editing ? await post(`/api/job/${create.editing.id}/edit`, body) : await post("/api/build", body);
-    if (create.editing) toast("Build updated");
+    const { id } = create.editing?.id ? await post(`/api/job/${create.editing.id}/edit`, body) : await post("/api/build", body);
+    if (create.editing) toast(create.editing.track ? "Building the changed road" : "Build updated");
     setEditing(null);
     watchJob(id);
   } catch (e) { toast(e.message); }
@@ -824,7 +860,7 @@ $("pcDrive").onclick = () => { if (!state.lastBuilt) return; $("progressCard").h
   if (about) { state.generator = about.generator; $("appVersion").textContent = `irlmap ${about.version}`; }
   setCorridor(+s.corridor || 250);
   setSize(+s.area_size || 2048);
-  state.time = s.time || 780; state.weather = s.weather || "3_clear";
+  state.time = s.time || 780; state.weather = s.weather || "clear";
   if (!s.ac_found) $("driveHint").textContent = "Assetto Corsa was not found. Choose its folder in Settings > Assetto Corsa.";
   timeRange.value = state.time; timeRange.oninput();
   loadWeather();
@@ -843,7 +879,7 @@ $("pcDrive").onclick = () => { if (!state.lastBuilt) return; $("progressCard").h
 
 
 /* ---------- start / finish picked on the map (the timer and the arches in game use them) ---------- */
-const ce = { map: null, track: null, route: null, start: null, finish: null, free: false, marks: {}, asked: 0, ok: true };
+const ce = { map: null, track: null, route: null, start: null, finish: null, via: [], free: false, marks: {}, asked: 0, ok: true };
 function snapRoute(ll) {
   let best = 0, bd = Infinity;
   ce.route.forEach((p, i) => { const d = dist(p, ll); if (d < bd) { bd = d; best = i; } });
@@ -852,7 +888,7 @@ function snapRoute(ll) {
 async function ceWay() {          // an area: the way between the flags is found by the launcher
   const n = ++ce.asked;
   try {
-    const c = await post(`/api/tracks/${ce.track}/course`, { start: ce.start, finish: ce.finish, preview: true });
+    const c = await post(`/api/tracks/${ce.track}/course`, { start: ce.start, finish: ce.finish, via: ce.via.map((v) => v.ll), preview: true });
     if (n !== ce.asked) return;
     ce.ok = true; ce.route = c.route_ll; ce.start = c.start_ll; ce.finish = c.finish_ll;
     for (const k of ["start", "finish"]) ce.marks[k]?.setLngLat([ce[k][1], ce[k][0]]);
@@ -871,18 +907,35 @@ function ceLength() {
   const part = ce.route.slice(Math.min(a, b), Math.max(a, b) + 1);
   ce.map.getSource("part")?.setData(lineFC(part.length > 1 ? part : [ce.route[0], ce.route[0]]));
 }
+/* points the way has to pass (areas): click on the way or a street to add one, drag it, click it to remove it */
+function ceVia(ll, at = ce.via.length) {
+  const e = el("div", "ce-via"), v = { ll };
+  e.title = "Drag to change the way, click to remove";
+  v.mark = new maplibregl.Marker({ element: e, draggable: true }).setLngLat([ll[1], ll[0]]).addTo(ce.map);
+  let moved = false;
+  v.mark.on("dragstart", () => { moved = true; });
+  v.mark.on("dragend", () => { const p = v.mark.getLngLat(); v.ll = [p.lat, p.lng]; ceWay(); setTimeout(() => { moved = false; }, 60); });
+  e.addEventListener("click", (ev) => { ev.stopPropagation(); if (moved) return; v.mark.remove(); ce.via.splice(ce.via.indexOf(v), 1); ceWay(); });
+  ce.via.splice(at, 0, v);
+}
+function ceClick(ll) {
+  if (ce.via.length >= 20 || !ce.route?.length) return;
+  const i = snapRoute(ll);                                   // before the first point that comes later on the way
+  let at = ce.via.findIndex((v) => snapRoute(v.ll) > i);
+  ceVia(ll, at < 0 ? ce.via.length : at); ceWay();
+}
 function flag(cls) { const d = el("div", `ce-flag ${cls}`); return d; }
 async function openCourse() {
   const t = state.tracks.find((x) => x.id === state.selected);
   let c;
   try { c = await api(`/api/tracks/${t.id}/course`); } catch (e) { toast(e.message, 4500); return; }
   ce.track = t.id; ce.route = c.route_ll; ce.start = c.start_ll; ce.finish = c.finish_ll;
-  ce.free = !!c.free; ce.marks = {}; ce.ok = true; ce.asked++;
+  ce.free = !!c.free; ce.marks = {}; ce.via = []; ce.ok = true; ce.asked++;
   if (t.mode !== "route" && !ce.free) { toast("Rebuild this area to set start and finish.", 4500); return; }
   $("ceHelp").textContent = ce.free
-    ? "Drag the flags to any street. The way between them becomes your course, with the ideal line on it. Without start and finish an area has no ideal line."
+    ? "Drag the flags to any street. Click a street to send the way through it, drag a point to move it, click it to remove it. Without a course an area has no start, no finish and no ideal line."
     : "Drag the green flag to the start and the chequered flag to the finish. In the game you drive through an arch at both.";
-  $("ceReset").textContent = ce.free ? "No start and finish" : "Whole road";
+  $("ceReset").textContent = ce.free ? "No course" : "Whole road";
   $("ceReset").hidden = ce.free && !c.set;
   $("courseEdit").hidden = false;
   $("ceTitle").textContent = t.title;
@@ -906,7 +959,11 @@ async function openCourse() {
       m.on("drag", () => { const p = m.getLngLat(); ce[which] = [p.lat, p.lng]; ceLength(); });
       m.on("dragend", () => { const i = snapRoute(ce[which]); ce[which] = ce.route[i]; m.setLngLat([ce[which][1], ce[which][0]]); ceLength(); });
     }
-    if (ce.free) ceWay(); else ceLength();
+    if (ce.free) {
+      (c.via_ll || []).forEach((p) => ceVia(p));
+      ce.map.on("click", (ev) => ceClick([ev.lngLat.lat, ev.lngLat.lng]));
+      ceWay();
+    } else ceLength();
   });
 }
 $("courseBtn").onclick = openCourse;
@@ -914,13 +971,13 @@ $("ceClose").onclick = () => { $("courseEdit").hidden = true; };
 $("ceSave").onclick = async () => {
   if (!ce.ok) { toast("There is no way by car between these two places."); return; }
   try {
-    await post(`/api/tracks/${ce.track}/course`, { start: ce.start, finish: ce.finish });
+    await post(`/api/tracks/${ce.track}/course`, { start: ce.start, finish: ce.finish, via: ce.via.map((v) => v.ll) });
     $("courseEdit").hidden = true; toast("Start and finish saved. The arches are there at your next drive.");
   } catch (e) { toast(e.message, 4500); }
 };
 $("ceReset").onclick = async () => {
   try {
     await post(`/api/tracks/${ce.track}/course`, { reset: true });
-    $("courseEdit").hidden = true; toast(ce.free ? "Start and finish removed. No ideal line in this area." : "Start and finish: the whole road");
+    $("courseEdit").hidden = true; toast(ce.free ? "Course removed: no start, no finish, no ideal line." : "Start and finish: the whole road");
   } catch (e) { toast(e.message, 4500); }
 };

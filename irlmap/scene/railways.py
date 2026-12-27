@@ -277,12 +277,9 @@ def build(ways, roads, index, ground, log=print, pave=None, deck=None, viaducts=
     below = V.Carriageways(roads or [], inset=-B.PIER_CLEAR)
     cw = V.Carriageways(roads or [])
     rails = B.RailIndex(B.rail_lines(ways))
-    total = flush = raised = 0.0
-    piers = 0
+    total = flush = 0.0
+    piers, raised = _raised(vmesh, lines, ground, below, rails, cw)
     for t in lines:
-        n_p, m = _raised(vmesh, t, ground, below, rails, cw)
-        piers += n_p
-        raised += m
         flush += _open(mesh, t, surf, ground)
         total += t.s[-1]
     log(f"Railways: {len(lines)} tracks, {total / 1000:.1f} km ({flush / 1000:.1f} km flush in level crossings and on "
@@ -308,7 +305,6 @@ class _Track:
         n = len(p)
         self.flush, self.up = np.zeros(n, bool), np.zeros(n, bool)
         self.half = {1.0: np.full(n, SLAB_HALF), -1.0: np.full(n, SLAB_HALF)}
-        self.wall = {1.0: np.ones(n, bool), -1.0: np.ones(n, bool)}
         self.second = np.zeros(n, bool)      # another track has the ballast here (a switch)
         self.skip = np.zeros(n, bool)
 
@@ -367,33 +363,35 @@ def _neighbours(lines):
                 m = ok & (lat * side > 0.15) & (np.abs(lat) < CORRIDOR)
                 if m.any():
                     t.half[side][k] = np.abs(lat[m]).min() / 2 + 0.01
-                    t.wall[side][k] = False
 
 
-def _raised(mesh, t, ground, below, rails, cw):
-    """Structure, ballast and rails of the raised stretches of a track. -> (piers, metres)."""
+def _raised(mesh, lines, ground, below, rails, cw):
+    """Structure, ballast and rails of the raised stretches: slabs side by side are one body (scene/decks.py).
+    -> (piers, metres)."""
     from . import bridges as B
-    from . import roads as R_
-    n_piers, metres = 0, 0.0
-    if t.up.sum() < 2:
-        return 0, 0.0
-    seg = t.up[:-1] & t.up[1:]
-    for run in R_._runs(seg):
-        k = slice(run.start, run.stop + 1)
-        bed = t.h[k] - RAIL_H
-        slab = bed - BALLAST_H
-        skip = t.skip[k]
-        wl, wr = t.wall[1.0][k], t.wall[-1.0][k]
-        n_p, keep = B.viaduct(mesh, t.p[k], slab, (t.half[1.0][k], t.half[-1.0][k]), ground, below, rails,
-                              walls=(wl[:-1] & wl[1:], wr[:-1] & wr[1:]), cw=cw, alone=~skip, solid=SOLID,
-                              drop=skip[:-1] & skip[1:])
-        n_piers += n_p
-        sg = np.zeros(len(t.p) - 1, bool)
-        sg[run] = keep | (skip[:-1] & skip[1:])
-        metres += float(np.diff(t.s)[sg].sum())
-        _bed(mesh, t, sg & ~(t.second[:-1] & t.second[1:]), t.h - RAIL_H,
+    from . import decks as D
+    n_piers, metres, strips = 0, 0.0, []
+    for t in lines:
+        if t.up.sum() < 2:
+            continue
+        slab = t.h - RAIL_H - BALLAST_H
+        seg = t.up[:-1] & t.up[1:]
+        skip = t.skip[:-1] & t.skip[1:]
+        hl, hr = t.half[1.0], t.half[-1.0]
+        keep = seg & (skip | B.clear_of_lanes(t.p, slab, hl, hr, cw))
+        strips.append(D.Strip(t.p, slab, hl, hr, kind="rail", style=("concrete", "concrete"), seg=keep & ~skip))
+        for run in R._runs(keep):
+            k = slice(run.start, run.stop + 1)
+            n_piers += B.supports(mesh, t.p[k], slab[k], (hl[k], hr[k]), ground, below, rails, alone=~t.skip[k])
+        metres += float(np.diff(t.s)[keep].sum())
+        _bed(mesh, t, keep & ~(t.second[:-1] & t.second[1:]), t.h - RAIL_H,
              {sd: (t.p + t.left * sd * (BALLAST_TOP / 2 + 0.35), t.h - RAIL_H - BALLAST_H + 0.01) for sd in (1.0, -1.0)})
-        _rail_pair(mesh, t, np.flatnonzero(sg))
+        _rail_pair(mesh, t, np.flatnonzero(keep))
+    if strips:
+        F = D.Field(strips)
+        D.fill(F, mesh, mat="irl_concrete", cover=False)
+        D.shell(F, mesh, D.level_test([cw]), lambda q: B._ground_of(ground, q), over=D.lane_below(cw), railing=False,
+                keep_off=rails)
     return n_piers, metres
 
 
