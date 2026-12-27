@@ -99,3 +99,19 @@ def test_deck_is_widened_where_a_track_runs_at_its_edge():
         for y, want in ((4.0, True), (0.0, False)):
             pts = np.column_stack([np.arange(n) * 0.5, np.full(n, y)])
             assert tram._at_edge(pts, left, np.full(n, 6.0), np.ones(n, bool), Deck()).all() == want
+
+
+def test_tram_bridge_under_a_high_deck_does_not_fall_to_the_ground():
+    from irlmap.scene import tram
+    n = 60
+    h, zg = np.full(n, 403.5), np.full(n, 402.3)
+    zg[:20], zg[40:] = 400.0, 400.0                  # river either side of a bank 1.2 m under the tram's deck
+    z = np.full(n, np.nan)
+    z[24:36] = 413.5                                 # the main bridge far above, seen where nothing else is
+    street, up = tram._raised(h, z, zg)
+    assert up.all() and not street.any()
+
+
+def test_tram_cuts_into_a_bank():
+    from irlmap.scene import tram
+    assert np.allclose(tram._bare(np.array([5.0, 5.0, 5.0]), np.array([5.3, 6.5, 4.0])), [5.0, 5.8, 4.05])

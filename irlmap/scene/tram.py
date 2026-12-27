@@ -34,6 +34,7 @@ BED_TOP = 2.4            # m: own track bed
 BED_H = 0.12
 BED_FOOT = 0.5
 RAIL_H = 0.14            # m rail head above the bed
+CUT = 0.7                # m a track may lie below the bare ground at a bank
 FREE_HALF = 1.9          # m: half width of a deck of its own
 EDGE_ROOM = 1.75        # m from the axis of a track on a bridge to its parapet
 PAIR = 7.0               # m between the axes of two tracks on one deck
@@ -228,6 +229,11 @@ def _at_edge(pts, left, base, on_deck, surf):
     return wide & on_deck
 
 
+def _bare(h, zg):
+    """Height of a track on bare ground: the ground, but a steep bank is cut into rather than climbed."""
+    return np.clip(h, zg - CUT, zg + 0.05)
+
+
 def _raised(h, z, zg):
     """Which points of a tram line need a deck of their own: h the line, z the street there (NaN none), zg ground.
     -> (street, up). A line that climbs from a square to a bridge has its deck from where it leaves the square
@@ -236,7 +242,9 @@ def _raised(h, z, zg):
     street[1:-1] |= street[:-2] & street[2:] & np.isfinite(z[1:-1])      # (single samples between two ribbons)
     high = ~street & (h - np.where(np.isfinite(z) & (z < h), np.maximum(z, zg), zg) > RAISED)
     high = _runs_only(high, 8)
-    over = h - np.where(np.isfinite(z), np.minimum(z, h), zg)
+    # (a deck high above the track is not its street: a gap in the paving under the main bridge let the tram bridge
+    #  fall onto the river bank for 3 m)
+    over = h - np.where(np.isfinite(z) & (np.nan_to_num(z) < h + 1.2), np.minimum(np.nan_to_num(z), h), zg)
     up = high.copy()
     for run in R._runs(high):
         for i in range(run.start - 1, -1, -1):
@@ -280,10 +288,11 @@ def build(ways, roads, index, ground, pave_mesh, deck=None, log=print, net=None,
         for run in R._runs(up):                 # (the deck begins and ends at the height of the street)
             for e, step in ((run.start, -1), (run.stop - 1, 1)):
                 o = e + step
-                if 0 <= o < len(h) and street[o]:
+                to = np.nan if not 0 <= o < len(h) else base[o] if street[o] else _bare(h[o], zg[o])
+                if abs(to - h[e]) < 1.0:
                     d = np.abs(np.arange(run.start, run.stop) - e) * STEP
                     f = np.clip(1.0 - d / 20.0, 0.0, 1.0)
-                    base[run] += (base[o] - h[e]) * f * f * (3 - 2 * f)
+                    base[run] += (to - h[e]) * f * f * (3 - 2 * f)
         if up.any():
             seg = up[:-1] | up[1:]
             decks.append((pts, left, base, seg))
@@ -303,7 +312,7 @@ def build(ways, roads, index, ground, pave_mesh, deck=None, log=print, net=None,
             if tram and not (inner and run.stop - run.start < SHORT / STEP):
                 continue
             k = np.arange(max(run.start - 1, 0), min(run.stop + 1, len(own)))
-            z = R.smooth_1d(np.where(own[k], zg[k] + 0.05, base[k]), 3.0)
+            z = R.smooth_1d(np.where(own[k], _bare(base[k], zg[k]), base[k]), 3.0)
             z[~own[k]] = base[k][~own[k]] - 0.01
             _deck(pave_mesh, pts[k], left[k], z, np.ones(len(k) - 1, bool),
                   {sd: (np.full(len(k), 1.5), z - 0.01, None) for sd in (1.0, -1.0)})

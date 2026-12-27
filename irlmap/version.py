@@ -4,10 +4,22 @@ VERSION is the app (launcher + generator code). GENERATOR is bumped whenever a r
 better track: tracks remember the generator that built them, and the library offers a rebuild for
 older ones."""
 
-VERSION = "2.18.0"
-GENERATOR = 32
+VERSION = "2.19.0"
+GENERATOR = 33
 
 CHANGELOG = [
+    {"version": "2.19.0", "generator": 33, "date": "2026-12-27", "title": "Tram stops, one deck per bridge, smooth lane lines",
+     "items": ["Tram stops: platforms with a white line, shelter and sign, under their surveyed roofs",
+               "Bridges: carriageways, tram tracks and what lies between them are one deck; ramps join it without a step",
+               "Trams stay on their own level and climb a bridge gently; no walls or parapets on the rails",
+               "Overhead wires no longer run through piers and decks",
+               "Lane lines widen, narrow and end smoothly; the straight road's lines lie on top",
+               "Railway tunnel portals, cuttings with their walls, level squares",
+               "House walls reach the ground everywhere",
+               "The ideal line no longer flies back through the air at the start",
+               "Areas start without a start line; the route itself can be changed in the launcher",
+               "Weather shows in the game",
+               "Wheels of traffic cars no longer spin around in the distance"]},
     {"version": "2.18.0", "generator": 32, "date": "2026-12-26", "title": "Rails as one network, smooth bridges, closed houses",
      "items": ["All tracks are one network: rail bridges, ramps and yards meet at one height, trams never drop off a bridge",
                "Ballast only where there is railway land; sidings and trams in streets lie flush in the asphalt",

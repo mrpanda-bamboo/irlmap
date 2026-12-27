@@ -239,10 +239,15 @@ def build(nodes, tracks, grid, space, ground, houses, log=print, roofs=()):
                 abs(q[2] - T.z[i]) < 1.0 and 1.8 < (q[0] - c) @ n * sg < 5.5 and abs((q[0] - c) @ dd) < 1.5
                 for q in grid.near(c, 7.0))]
             sides = [sg for sg in (-1.0, 1.0) if sg not in other] or [-1.0, 1.0]
-            if roof is not None:
-                sides = [roof[1]]
             done.append((c, dd))
-            fits = [(f, sg) for sg in sides if (f := _fit(G, P, d, z, u, sg)) is not None]
+            fits = [(f, roof[1]) for f in [roof and _fit(G, P, d, z, u, roof[1])] if f]
+            if not fits:                                     # (no room under its roof: beside the stop itself)
+                if roof is not None:
+                    roof, line = None, _along(T, i)
+                    if line is None:
+                        continue
+                    P, d, z, u = line
+                fits = [(f, sg) for sg in sides if (f := _fit(G, P, d, z, u, sg)) is not None]
             if fits:
                 f, sg = max(fits, key=lambda q: (q[0][2] * min(q[0][1] - q[0][0], 30), -q[1]))
                 a, b, w, back, front = f
