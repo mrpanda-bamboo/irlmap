@@ -390,6 +390,7 @@ def road_stage(region, route_ways, log, prog):
     roads_mod.trim_loose_ends(roads, index, log)
     # roads side by side at two levels: both end at the line between them (retaining wall there)
     roads_mod.level_cuts(roads, log)
+    signage_mod.mark_crossings(roads, index, data.nodes)      # (no line through a zebra)
     prog("roads", 0.8, "Roads: checking junctions and route")
     validate.check_junctions(roads, index, report)
     validate.check_route(region.route, roads, index, report)

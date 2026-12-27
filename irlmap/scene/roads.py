@@ -82,6 +82,7 @@ class Road:
     cycle: str = ""                   # OSM painted cycle lane: both | left | right | '' (yellow Swiss Velostreifen)
     lane_widths: tuple = ()           # (forward lanes, backward lanes) from lanes:forward/backward
     mark: np.ndarray | None = None    # per point marking code (assign_markings), marked two-way roads
+    zebras: list = field(default_factory=list)  # (m along the road, half length) of its painted crossings
     bank: np.ndarray | None = None    # superelevation per point (dz per m to the left, see superelevate)
     width_src: str = "default"        # where the width comes from: carriageway | av | tag | est | default
     island: np.ndarray | None = None  # per point extra half width around a traffic island (island_room)
@@ -2788,6 +2789,9 @@ def mark_bus_streets(roads, nodes, near=20.0, least=100.0) -> int:
     return n
 
 
+ZEBRA_FREE = 0.8        # m: lines end this far before the bars of a crossing
+
+
 def assign_markings(roads):
     """Per-point marking code of every marked two-way road, along whole streets (Road.mark):
     centre line d3 (built-up) / d6 (outside) / sl (Sicherheitslinie where the overtaking sight distance
@@ -2840,6 +2844,10 @@ def assign_markings(roads):
                     near = (s_ > isle[0] - ISLAND_TAPER) & (s_ < isle[1] + ISLAND_TAPER)
                     isle[3] = bool(near.any() and any(m[3] == "1" for m in r.mark[near]))
                     r.mark[near] = [f"noe0{m[4:]}" for m in r.mark[near]]
+            if r.zebras:              # (no centre, edge or cycle line runs through the bars of a crossing)
+                s_ = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(r.pts, axis=0), axis=1))]
+                for s0, half in r.zebras:
+                    r.mark[np.abs(s_ - s0) <= half + ZEBRA_FREE] = "noe0c0"
             k += len(p)
 
 
@@ -3050,6 +3058,7 @@ LEVEL_NEAR = 1.0        # ... side by side when their edges are closer than this
 LEVEL_PARALLEL = 0.7    # |cos| above this: side by side
 LEVEL_K = 21            # cross samples over a carriageway
 LEVEL_KEEP = 1.0        # a cut never leaves less than this width (m)
+LOW_WALL = 0.5          # m: two carriageways less than this apart in height: no parapet between them
 LEVEL_WALL = 0.25       # parapet on top of a level wall: thickness (height PARAPET[1])
 
 
@@ -3790,14 +3799,17 @@ def level_walls(roads) -> Mesh:
                     m = r.cut_other[idx, col] == oj
                     ztop[m] = _surface_at_pts(roads[oj], q[m])
                 upb = np.array([roads[o].bridge for o in r.cut_other[idx, col]], bool)
+                # (a parapet of 35 cm on a step of 20 cm was a lone block between two lanes)
+                rise = smooth_1d(np.maximum(ztop - bot - 0.3, 0.0), 3.0)
+                para = PARAPET[1] * np.clip((rise - LOW_WALL) / 0.4, 0.0, 1.0)
                 s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))])
                 for k in range(len(idx) - 1):
                     if np.linalg.norm(q[k + 1] - q[k]) < 0.05:
                         continue
                     u0, u1 = s[k] / 2.5, s[k + 1] / 2.5
                     f0, f1 = q[k] - out[k] * 0.03, q[k + 1] - out[k + 1] * 0.03
-                    t0 = ztop[k] + (PARAPET[1] if not upb[k] else -0.02)
-                    t1 = ztop[k + 1] + (PARAPET[1] if not upb[k + 1] else -0.02)
+                    t0 = ztop[k] + (para[k] if not upb[k] else -0.02)
+                    t1 = ztop[k + 1] + (para[k + 1] if not upb[k + 1] else -0.02)
                     n_in = np.r_[-(out[k] + out[k + 1]) / 2, 0.0]
                     _face(mesh, "irl_concrete", [(*f0, bot[k]), (*f1, bot[k + 1]), (*f1, t1), (*f0, t0)], n_in,
                           [(u0, bot[k] / 2.5), (u1, bot[k + 1] / 2.5), (u1, t1 / 2.5), (u0, t0 / 2.5)])

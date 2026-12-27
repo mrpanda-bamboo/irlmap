@@ -132,3 +132,22 @@ def test_track_does_not_dive_into_the_hollow_behind_a_short_bridge():
     net = K.Network(ways, ground, None, lambda x, y: 10.0 if x < -20 else ground(x, y))
     H = np.concatenate([H for _, q, s, H, zg in net])
     assert H.min() > 9.0 and H.max() < 11.0
+
+
+def test_no_line_through_a_zebra():
+    from irlmap.scene import roads as R
+    pts = np.column_stack([np.arange(0.0, 101.0), np.zeros(101)])
+    r = R.Road(1, "secondary", pts, 7.0, 2, False, False, "asphalt", 7, True)
+    r.z = np.zeros(101)
+    r.zebras.append((50.0, 1.75))
+    R.assign_markings([r])
+    assert r.mark[50] == "noe0c0" and r.mark[48] == "noe0c0"
+    assert not r.mark[44].startswith("no") and not r.mark[56].startswith("no")
+
+
+def test_island_outline_gets_points_between_far_corners():
+    from irlmap.scene import signage
+    ring = np.array([[0, 0], [40, 0], [40, 2], [0, 2]], float)
+    out = signage._dense(ring, 2.0)
+    assert np.linalg.norm(out - np.roll(out, -1, axis=0), axis=1).max() <= 2.0 + 1e-9
+    assert all((np.abs(out - q).sum(axis=1) < 1e-9).any() for q in ring)

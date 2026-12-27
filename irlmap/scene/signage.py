@@ -510,29 +510,52 @@ def _join_zebras(mesh, roads, index, done, new, reach=9.0):
                         a + left * sg * ZEBRA_BAR + d * ln, a + d * ln], sub=2, level=level + (level1 - level) * f)
 
 
+def _crossing(roads, index, tags, p):
+    """(road, segment, t, length along the road) of the zebra painted for an OSM node, or None."""
+    if tags.get("highway") != "crossing" and "crossing" not in tags:
+        return None
+    cr = tags.get("crossing", "")
+    marks = tags.get("crossing:markings", "")
+    if cr in ("unmarked", "no", "informal") or marks in ("no",) or cr == "traffic_signals" and not marks:
+        return None
+    hit = _nearest_road(roads, index, p, reach=4.0)
+    if hit is None:
+        return None
+    ri, si, t, dist, off = hit
+    r = roads[ri]
+    if r.surface != "asphalt" or dist > r.hw or r.priority < 3:
+        return None
+    return ri, si, t, ZEBRA_LEN if r.width < 9 else 4.0
+
+
+def mark_crossings(roads, index, nodes) -> int:
+    """Tell the roads where their zebras will be (Road.zebras), before the lines are assigned."""
+    n = 0
+    for nid, tags, p in nodes or []:
+        hit = _crossing(roads, index, tags, p)
+        if hit is None:
+            continue
+        ri, si, t, ln = hit
+        d = np.linalg.norm(np.diff(roads[ri].pts, axis=0), axis=1)
+        roads[ri].zebras.append((float(d[:si].sum() + d[si] * t), ln / 2))
+        n += 1
+    return n
+
+
 def _zebras(mesh, roads, index, ground, nodes, out=None):
     """out: list that gets (centre, direction of the road, length along the road) per painted crossing."""
     n = 0
     done = []
     for nid, tags, p in nodes:
-        if tags.get("highway") != "crossing" and "crossing" not in tags:
-            continue
-        cr = tags.get("crossing", "")
-        marks = tags.get("crossing:markings", "")
-        if cr in ("unmarked", "no", "informal") or marks in ("no",) or cr == "traffic_signals" and not marks:
-            continue
-        hit = _nearest_road(roads, index, p, reach=4.0)
+        hit = _crossing(roads, index, tags, p)
         if hit is None:
             continue
-        ri, si, t, dist, off = hit
+        ri, si, t, ln = hit
         r = roads[ri]
-        if r.surface != "asphalt" or dist > r.hw or r.priority < 3:
-            continue
         d = _dir(r, si)
         left = np.array([-d[1], d[0]])
         c = r.pts[si] + (r.pts[si + 1] - r.pts[si]) * t
         hw = r.hw - 0.3
-        ln = ZEBRA_LEN if r.width < 9 else 4.0
         k = int((2 * hw + 0.5) // 1.0)
         start = -hw + (2 * hw - (k * 1.0 - 0.5)) / 2
         ok = False
@@ -1076,6 +1099,18 @@ def _in_lane(roads, index, ring):
     return False
 
 
+ISLAND_STEP = 2.0       # m between the outline points of an island
+
+
+def _dense(ring, step):
+    """The outline with extra points, none further apart than step."""
+    out = []
+    for a, b in zip(ring, np.roll(ring, -1, axis=0)):
+        k = max(1, int(np.ceil(np.linalg.norm(b - a) / step)))
+        out.extend(a + (b - a) * i / k for i in range(k))
+    return np.array(out)
+
+
 def _islands(mesh, roads, index, ground, av, ring_islands):
     if av is None:
         return 0
@@ -1099,6 +1134,7 @@ def _islands(mesh, roads, index, ground, av, ring_islands):
         if _in_lane(roads, index, ring):
             continue                         # the survey polygon lies in a driven lane (one-way, bridge,
                                              # junction mouth): roads ran straight into such islands
+        ring = _dense(ring, ISLAND_STEP)
         z, who = surface_at(roads, index, ring)
         if not np.isfinite(z).any():
             continue                         # not on a carriageway: a planted strip, terrain
@@ -1109,6 +1145,9 @@ def _islands(mesh, roads, index, ground, av, ring_islands):
         base = np.where(np.isfinite(z), z, zg)
         if np.isnan(base).any():
             base = np.where(np.isnan(base), np.nanmedian(base), base)
+        # (between the corners of a long island the asphalt as drawn stood above it: shreds of grass)
+        seen = _laid(roads, index, ring, base)
+        base = np.where(np.isfinite(seen) & (np.abs(seen - base) < 0.6), np.fmax(seen, base), base)
         top = _island_body(mesh, ring, base, area)
         # bollard at both ends of the long axis
         cov = np.cov((ring - c).T)
