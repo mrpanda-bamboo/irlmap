@@ -127,7 +127,8 @@ def _wedges(road, P, out, slope, others, walls):
         p = P[e, 0] + (P[e, 1] - P[e, 0]) * u[:, None]
         o = out[e, 0] + (out[e, 1] - out[e, 0]) * u[:, None]
         o /= np.maximum(np.linalg.norm(o, axis=1, keepdims=True), 1e-9)
-        ends.append((p, o, *_foot(bvh, p - mid, o, slope[e])))
+        foot, ok = _foot(bvh, p - mid, o, slope[e])
+        ends.append((p, o, foot, ok & ~_hidden(bvh, p - mid)))
     (pa, _, fa, oka), (pb, _, fb, okb) = ends
     fa, fb = fa + mid, fb + mid
     tris = []
@@ -139,6 +140,12 @@ def _wedges(road, P, out, slope, others, walls):
     nz = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])[:, 2]
     T = np.where((nz < 0)[:, None, None], T[:, [0, 2, 1]], T)
     return T[np.abs(nz) > 1e-4]
+
+
+def _hidden(bvh, p, up=0.35):
+    """Rim points under a footway or kerb: nobody drives there, a wedge would only stick out from under it."""
+    t, i, _ = bvh.cast(p + [0, 0, up], (0, 0, -1), up + 0.1, want=GROUND)
+    return (i >= 0) & (t < up - 0.004)
 
 
 def _foot(bvh, p, o, slope):

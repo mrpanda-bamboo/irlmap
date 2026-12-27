@@ -518,14 +518,23 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     n_up = paved_mod.drop_cliffs(roadside, lambda n: n.startswith("sw_"))
     if n_up:
         log(f"Roadside: {n_up} footway and kerb triangles standing upright between two levels left out")
+    from .scene import decks as decks_mod
+    for names, gap, most in ((("sw_walk", "sw_curb"), 0.01, 0.3), (("rl_ballast", "rl_slope"), 0.04, 0.8)):
+        over = Mesh()
+        over.parts = {n: p for n, p in roadside.parts.items() if n in names}
+        if not over.is_empty():
+            over = signage_mod.DrawnSurface(None, None, meshes=[over])
+            n_low = sum(decks_mod.settle(p, lambda q, z: over.height(q, near=z), gap, most) for p in paved.mesh.parts.values())
+            log(f"Paving: {n_low} points lowered under {'footways' if names[0] == 'sw_walk' else 'the ballast of railways'}")
     roadside.extend(rail_bridges)
     # the last lips and hand-wide gaps between the drivable surfaces: asphalt wedges (before the paint)
     from .scene import pockets as pockets_mod
     drawn = signage_mod._drawn(roads, index)          # (the ribbons as they are written)
     tunnels_mod.clear_tubes(list(paved.mesh.parts.values()), roads, log, what="paving")
     built = ramps.surface(drawn.meshes)
-    n_low = validate.clear_drawn(tiles, built[ramps.flat(built, 2.5)])     # (also where an edge folds down to the next road)
-    log(f"Terrain: {n_low} points lying on the built carriageways lowered under them")
+    ballast = ramps.triangles(roadside, lambda n: n == "rl_ballast")       # (rails vanished in the ground for a few metres)
+    n_low = validate.clear_drawn(tiles, np.concatenate([built[ramps.flat(built, 2.5)], ballast.reshape(-1, 3, 3)]))     # (also where an edge folds down to the next road)
+    log(f"Terrain: {n_low} points lying on the built carriageways and tracks lowered under them")
     ground_t = [np.asarray(t.positions, float)[np.asarray(t.indices, int).reshape(-1, 3)] for t in tiles if len(t.indices)]
     kit = ramps.triangles(roadside, lambda n: n in FLAT_KIT)
     raised = np.concatenate([kit, ramps.triangles(roads_mod.level_walls(roads)), ramps.triangles(edge_walls),

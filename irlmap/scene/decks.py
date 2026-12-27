@@ -460,6 +460,42 @@ def fill(F: Field, mesh: Mesh, surf=None, mat="pave_asphalt", cover=True):
     return area
 
 
+INSIDE = np.array([[1, 1, 1], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1],
+                   [4, 1, 1], [1, 4, 1], [1, 1, 4]], float)
+INSIDE /= INSIDE.sum(axis=1, keepdims=True)
+CLOSE = np.array([(a, b, 8 - a - b) for a in range(9) for b in range(9 - a)], float) / 8
+
+
+def settle(part, height, gap=0.01, most=0.3, passes=4, at=INSIDE):
+    """Asphalt never lies on top of what covers it: triangles of part coming through the surface height(P, near)
+    go down until they are gap under it, at most `most` metres. -> number of points moved."""
+    V = np.array(part.positions, float).reshape(-1, 3)
+    T = np.asarray(part.indices, int).reshape(-1, 3)
+    if not len(T):
+        return 0
+    n = V[T]
+    T = T[np.abs(np.cross(n[:, 1] - n[:, 0], n[:, 2] - n[:, 0])[:, 2]) > 1e-6]
+    z0, first = V[:, 2].copy(), None
+    for _ in range(passes):
+        Q = np.einsum("sk,tkd->tsd", at, V[T])
+        z = Q[..., 2]
+        if first is None:
+            h = height(Q[..., :2].reshape(-1, 2), z.ravel()).reshape(z.shape)
+            near = (np.isfinite(h) & (np.abs(h - z) < most)).any(axis=1)
+            T, h, z, first = T[near], h[near], z[near], True
+            h = np.where(np.abs(h - z) < most, h, np.nan)
+        need = np.where(np.isfinite(h), z - (h - gap), 0.0).max(axis=1, initial=0.0)
+        if not (need > 1e-3).any():
+            break
+        down = np.zeros(len(V))
+        np.maximum.at(down, T.ravel(), np.repeat(np.maximum(need, 0.0), 3))
+        V[:, 2] = np.maximum(V[:, 2] - down, z0 - most)
+    moved = int((V[:, 2] < z0 - 1e-3).sum())
+    if moved:
+        part.positions = [tuple(p) for p in V.tolist()]
+    return moved
+
+
 def _simplify(p, tol):
     """Douglas-Peucker over points (n, k): kept indices."""
     keep = np.zeros(len(p), bool)

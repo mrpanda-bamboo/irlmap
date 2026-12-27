@@ -336,7 +336,12 @@ def build(ways, roads, index, ground, pave_mesh, deck=None, log=print, net=None,
     m2 = 0.0
     if F.n:
         flat = lambda P, near: surf.height(P, near)
-        m2 = D.fill(F, pave_mesh, flat if drawn is not None else None)
+        plate = Mesh()
+        m2 = D.fill(F, plate, flat if drawn is not None else None)
+        if drawn is not None:
+            for q in plate.parts.values():
+                D.settle(q, lambda P, near: drawn.height(P, near=near), at=D.CLOSE)
+        pave_mesh.extend(plate)
         D.fill(F, tops)
     n_piers = 0
     if strips:

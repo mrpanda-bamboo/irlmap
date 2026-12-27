@@ -160,3 +160,16 @@ def test_asphalt_does_not_come_through_an_island():
     base = signage._over_asphalt(ring, np.zeros(len(ring)), hump)
     assert 0.05 < base.max() <= 0.2 and base.min() >= 0
     assert np.allclose(signage._over_asphalt(ring, np.zeros(len(ring)), lambda q, near: np.zeros(len(q))), 0)
+
+
+def test_asphalt_settles_under_what_covers_it():
+    from irlmap.mesh import Mesh
+    from irlmap.scene import decks
+    m = Mesh()
+    p = m.part("pave_asphalt")
+    p.positions = [(0, 0, 0.1), (4, 0, 0.1), (4, 4, 0.1), (0, 4, 0.1), (20, 0, 0.1), (24, 0, 0.1), (24, 4, 0.1)]
+    p.normals, p.uvs = [(0, 0, 1)] * 7, [(0, 0)] * 7
+    p.indices = [(0, 1, 2), (0, 2, 3), (4, 5, 6)]
+    assert decks.settle(p, lambda q, near: np.where(q[:, 0] < 10, 0.05, np.nan)) == 4
+    z = np.array(p.positions)[:, 2]
+    assert np.allclose(z[:4], 0.04) and np.allclose(z[4:], 0.1)
