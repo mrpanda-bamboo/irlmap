@@ -604,7 +604,9 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     guardrails.build(roadside, roads, index, ground_at, osm=roadside.osm_rails, decks=steel, on_paved=paved.at,
                      near_house=lambda q: np.isfinite(roadside_mod._nearest_building(q, grid, cell, 1.5)), log=log)
     stone = bridges_mod.stone_roads(roads)
-    laid = [drawn, signage_mod.DrawnSurface(None, None, meshes=[paved.mesh])]
+    walk = Mesh()
+    walk.parts = {n: p for n, p in roadside.parts.items() if n == "sw_walk"}
+    laid = [drawn, signage_mod.DrawnSurface(None, None, meshes=[paved.mesh, walk])]
     n_wings = guardrails.wings(bridges, roads, index, ground_at, lambda bi, side: (
         bridges_mod.STONE_PARAPET if bi in stone else
         guardrails.EDGE_BEAM if bridges_mod.steel_edge(roads[bi], side) else

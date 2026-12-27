@@ -22,6 +22,7 @@ APPROACH = 24.0         # m of rail before and after a bridge
 DROP_MAIN, DROP_SIDE = 1.6, 2.4     # ground this far below the edge 3 m beside it (route and main roads / others)
 GAP, EXTEND, SHORT = 20, 8, 14      # m: gaps closed, rail before a drop, shortest rail
 JOIN = 2.2              # m: rail ends this close are one rail
+WHOLE = 5.0             # m: a shorter rail is left out (its two lowered ends made a crumpled stump)
 TAPER = 8.0             # m over which a free end goes down
 WAVE = ((0.0, 0.0), (0.075, 0.13), (0.075, 0.32), (0.0, 0.5), (0.075, 0.68), (0.075, 0.87), (0.0, 1.0))
 WING_MAX = 30           # m of wing wall at most
@@ -387,7 +388,8 @@ class Decks(list):
 
 def build(mesh, roads, index, ground, osm=(), decks=(), on_paved=None, near_house=None, log=print) -> list:
     """All rails into mesh (rs_rail, rs_metal)."""
-    all_ = lines(roads, index, ground, osm, decks, on_paved, near_house)
+    all_ = [q for q in lines(roads, index, ground, osm, decks, on_paved, near_house)
+            if np.linalg.norm(np.diff(q[0], axis=0), axis=1).sum() >= WHOLE]
     m = sum(beam(mesh, *q, ground=ground) for q in all_)
     log(f"Roadside: {m / 1000:.2f} km of guard rails in {len(all_)} pieces")
     return all_
