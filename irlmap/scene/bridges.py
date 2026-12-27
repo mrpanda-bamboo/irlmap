@@ -561,3 +561,70 @@ def supports(mesh, P, Z, half, ground, below, rails, mat="irl_concrete", alone=N
             continue
         box(mesh, mat, c, t, nn, ABUT_ALONG / 2, hc, g - 1.0, bot[end] + 0.05)
     return len(piers)
+
+
+REACH_MAX = 16.0         # m a mapped bridge is carried on at most until the ground is up again
+REACH_DEEP = 2.5         # m the ground lies below the road beyond the mapped end of its bridge
+
+
+def reach_ground(ways, dem, log=print) -> int:
+    """Bridges mapped too short: the street went on beyond the end of its bridge while the ground still lay metres
+    below, so its embankment filled the cutting and the tracks in it climbed over the bank to the underside of the
+    bridge. The shared point of bridge and street moves on to where the ground is up."""
+    use = {}
+    key = lambda p: tuple(np.round(np.asarray(p, float), 1))
+    drive = [w for w in ways if w.tags.get("highway") in R.ROAD_CLASSES and len(w.pts) > 1]
+    for w in drive:
+        for p in {key(p) for p in w.pts}:
+            use.setdefault(p, []).append(w)
+    carried = lambda w: any(w.tags.get(k) not in (None, "no") for k in ("bridge", "tunnel"))
+    n = 0
+    for b in drive:
+        if b.tags.get("bridge") in (None, "no") or b.tags.get("tunnel") not in (None, "no"):
+            continue
+        for end in (0, -1):
+            node = key(b.pts[end])
+            mates = [w for w in use.get(node, ()) if w is not b]
+            if len(mates) != 1 or carried(mates[0]):
+                continue
+            g = mates[0]
+            first = key(g.pts[0]) == node
+            if first == (key(g.pts[-1]) == node):       # (in the middle of it, or a ring)
+                continue
+            q = np.asarray(g.pts if first else g.pts[::-1], float)
+            s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
+            if s[-1] < 6.0:
+                continue
+            # up to the next junction, and enough of the street stays
+            stop = next((s[i] for i in range(1, len(q) - 1) if len(use.get(key(q[i]), ())) > 1), s[-1])
+            stop = min(REACH_MAX, stop - 1.0, s[-1] - 4.0)
+            t = np.arange(0.0, min(s[-1], 32.0), 0.5)
+            at = lambda v: np.array([np.interp(v, s, q[:, 0]), np.interp(v, s, q[:, 1])])
+            z = np.array([_num_or_nan(dem.sample(*at(v))) for v in t])
+            top = z[t >= min(10.0, s[-1] / 2)]
+            if stop < 0.5 or not np.isfinite(top).any():
+                continue
+            top = float(np.nanmedian(top))
+            deep = np.flatnonzero(z < top - REACH_DEEP)
+            if not len(deep) or t[deep[0]] > 3.0:
+                continue
+            up = np.flatnonzero((t > t[deep[0]]) & (z > top - 1.0))
+            if not len(up) or t[up[0]] > REACH_MAX:     # (it never comes up: a slope, not the end of a bridge)
+                continue
+            v = min(float(t[up[0]]) + 0.5, stop)
+            m = at(v)
+            on = q[(s > 0.0) & (s < v - 0.05)]
+            rest = np.vstack([m[None], q[s > v + 0.05]])
+            g.pts = rest if first else rest[::-1]
+            own = np.asarray(b.pts, float)
+            b.pts = np.vstack([own, on, m[None]]) if end == -1 else np.vstack([m[None], on[::-1], own])
+            use.pop(node, None)
+            use[key(m)] = [b, g]
+            n += 1
+    if n:
+        log(f"Bridges: {n} ends carried on to where the ground is up again")
+    return n
+
+
+def _num_or_nan(v):
+    return float(v) if v is not None and np.isfinite(v) else np.nan

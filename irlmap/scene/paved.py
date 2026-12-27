@@ -1141,7 +1141,7 @@ RURAL_NEAR = 5.0    # m beside a road outside built-up areas: no walls at paving
 EDGE_SMOOTH = 3     # lattice points either side averaged along a paving edge before it carries a wall
 EDGE_TOL = 0.45     # m: Douglas-Peucker tolerance of the wall line
 SEG_MIN = 1.2       # m: shorter wall pieces are merged into their neighbours (no zig-zag footprint)
-WALL_MIN = 2.5      # m: what is left of a wall between roads and houses must be this long (no lone stubs)
+WALL_MIN = 4.5      # m: what is left of a wall between roads and houses must be this long (no lone stubs)
 SOLID_NEAR = 1.6    # m: a paving edge this close to a building wall or a surveyed wall gets no wall of ours
 
 

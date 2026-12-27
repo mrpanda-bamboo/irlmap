@@ -562,6 +562,37 @@ def _platform_rings(ways, areas):
             yield t, np.vstack([p + n, (p - n)[::-1]])
 
 
+def _even_top(pts, z, edge, g):
+    """One level across a platform: with tracks at different heights on its two sides its top was a ramp from one
+    to the other. The side with more track along it counts (equal: the one nearer to the ground g), eased along the
+    platform. -> (z, points at the edge of a track of another height)."""
+    c = pts - pts.mean(axis=0)
+    ax = np.linalg.eigh(c.T @ c)[1][:, -1]
+    s, lat = c @ ax, c @ np.array([-ax[1], ax[0]])
+    # (a bent platform: its middle line)
+    f = np.polynomial.polynomial.Polynomial.fit(s, lat, 2 if len(s) > 8 else 1)
+    left = lat > f(s)
+    use = np.ones(len(z), bool)
+    a, b = edge & left, edge & ~left
+    if a.sum() > 1 and b.sum() > 1:
+        def line(m):
+            o = np.argsort(s[m])
+            return np.interp(s, s[m][o], z[m][o])
+        if np.median(np.abs(line(a) - line(b))) > 0.25:
+            na, nb = a.sum(), b.sum()
+            if max(na, nb) < 1.3 * min(na, nb):
+                na, nb = -np.median(np.abs(z[a] - g[a])), -np.median(np.abs(z[b] - g[b]))
+            use = a if na >= nb else b
+    if use.all() and edge.sum() > 3:
+        use = edge
+    o = np.flatnonzero(use)
+    near = np.abs(s[:, None] - s[o][None, :])
+    med = np.array([np.median(z[o][d <= max(12.0, np.partition(d, min(2, len(o) - 1))[min(2, len(o) - 1)])]) for d in near])
+    w = np.exp(-0.5 * ((s[:, None] - s[None, :]) / 8.0) ** 2)
+    top = (w * med[None, :]).sum(axis=1) / w.sum(axis=1)
+    return top, np.abs(top - z) > 0.35
+
+
 def _platforms(mesh, ways, areas, grid, roads, index, ground):
     count = 0
     for tags, ring in _platform_rings(ways, areas):
@@ -577,7 +608,8 @@ def _platforms(mesh, ways, areas, grid, roads, index, ground):
             continue
         z = np.full(len(pts), np.nan)
         edge = np.zeros(len(pts), bool)
-        for k, p in enumerate(pts):
+        rim = pts.copy()
+        for k, p in enumerate(rim):
             best = None
             for q, qd, qz, _, tram in grid.near(p, 14.0):
                 if tram:
@@ -602,6 +634,8 @@ def _platforms(mesh, ways, areas, grid, roads, index, ground):
         zs, _ = S.surface_at(roads, index, pts)
         if not np.isfinite(g).all() or np.median(z - g) > 2.5 or np.mean(np.isfinite(zs) & (np.abs(zs - z) < 2.0)) > 0.08:
             continue
+        z, off = _even_top(pts, z, edge, g)
+        edge &= ~off
         nxt = np.roll(np.arange(len(pts)), -1)
         for i, j, k in triangulate(pts):
             mesh.add_tri("sw_walk", [(*pts[m], z[m]) for m in (i, j, k)], (0, 0, 1), [tuple(pts[m] / 2.0) for m in (i, j, k)])

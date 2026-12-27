@@ -3126,7 +3126,10 @@ def _deck_joints(roads, index):
         if min(np.linalg.norm(p - o.pts[0]), np.linalg.norm(p - o.pts[-1])) >= 1.0:
             return True
         return any(min(np.linalg.norm(p - roads[j].pts[0]), np.linalg.norm(p - roads[j].pts[-1])) < 0.3 for j in o.linked)
-    for ri in sorted(range(len(roads)), key=lambda k: _key(roads, k), reverse=True):
+    order = sorted(range(len(roads)), key=lambda k: _key(roads, k), reverse=True)
+    # first round: ends that already lie right are held, or the correction of the street's next end drags
+    # them along (a ramp through a node in the middle of a bridge: 37 cm step). Second round: the others.
+    for hold, ri in [(h, k) for h in (True, False) for k in order]:
         r = roads[ri]
         if r.z is None or r.tunnel or len(r.pts) < 2:
             continue
@@ -3154,7 +3157,9 @@ def _deck_joints(roads, index):
                 continue
             _, _, oj, si, t, off = best
             dz = float(roads[oj].surface_z(si, t, off)) - 0.01 - float(r.z[end])
-            if not 0.03 < abs(dz) < JOINT_MAX:
+            if hold and abs(dz) <= 0.03 and r.pinned is not None and len(r.pinned) == len(r.pts):
+                r.pinned[end] = True
+            if hold or not 0.03 < abs(dz) < JOINT_MAX:
                 continue
             anchors = np.zeros(len(r.pts), bool)
             anchors[end] = True

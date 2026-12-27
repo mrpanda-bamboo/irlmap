@@ -340,6 +340,8 @@ def road_stage(region, route_ways, log, prog):
         log(f"Bus stops: {n_sh} small shelter buildings replaced by the generated shelter")
 
     railways_mod.settle_tracks(data.ways, dem, log)
+    from .scene import bridges as bridges_mod
+    bridges_mod.reach_ground(data.ways, dem, log)
     prog("roads", 0.1, "Roads: profiles and junctions")
     roads = roads_mod.build(data.ways, region, route_ways)
     # surveyed carriageway widths (AV Strasse_Weg) before anything is fitted to the widths
@@ -712,6 +714,11 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     ground = around + [ramps.triangles(m) for m in (paved.mesh, rail_bridges) if m is not None]
     closed.feet_down(chunks, np.concatenate([g for g in ground if len(g)]),
                      lambda q: validate.over_lane(roads, q, every), log)
+    n_cut = overhead.clip_wires(roadside, np.concatenate([np.zeros((0, 3, 3))] + [
+        ramps.triangles(m, lambda n: not n.startswith("irl_d_")) + [*off, 0.0] for m, off in chunks.values()]
+        + [ramps.triangles(bridges), ramps.triangles(rail_bridges)]))
+    if n_cut:
+        log(f"Overhead lines: {n_cut} wires end at the wall they met")
     from .scene import plugs
     whole = around + [ramps.triangles(m) for m in (paved.mesh, rail_bridges, signs) if m is not None] \
         + [ramps.triangles(m) + [*off, 0.0] for m, off in chunks.values()]

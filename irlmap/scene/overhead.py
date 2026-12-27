@@ -103,3 +103,51 @@ class Space:
                 break
             last = k
         return float(t[last]), float(z + tol - d[last])
+
+
+def clip_wires(mesh, tris, name="cat_wire", gap=0.05) -> int:
+    """Wires end at the wall they meet and go on behind it (a hall over the tracks, a house on a bridge): nothing runs
+    through a building. mesh: closed three-sided tubes as railinfra._tube writes them. Returns wires cut."""
+    part = mesh.parts.get(name)
+    if native.lib is None or part is None or not len(part.positions) or not len(tris):
+        return 0
+    V = np.asarray(part.positions, float).reshape(-1, 12, 3)
+    a, b = V[:, [0, 1, 4, 5, 8, 9]].mean(axis=1), V[:, [2, 3, 6, 7, 10, 11]].mean(axis=1)
+    L = np.linalg.norm(b - a, axis=1)
+    d = (b - a) / np.maximum(L, 1e-6)[:, None]
+    T = np.asarray(tris, float)
+    lo, hi = np.minimum(a, b).min(axis=0) - 1, np.maximum(a, b).max(axis=0) + 1
+    T = T[(T.max(axis=1) > lo).all(axis=1) & (T.min(axis=1) < hi).all(axis=1)]
+    if not len(T):
+        return 0
+    o = np.r_[T.reshape(-1, 3)[:, :2].mean(axis=0), 0.0]
+    bvh = native.Bvh(T - o)
+    N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    f, i, _ = bvh.cast(a - o, d, L)
+    r, j, _ = bvh.cast(b - o, -d, L)
+    cut = (i >= 0) & (j >= 0) & (L > 0.3)
+    new = []
+    for k in np.flatnonzero(cut):
+        # (an end that already lies inside the wall's body: only the piece outside stays)
+        first, last = N[i[k]] @ d[k] < 0, N[j[k]] @ d[k] > 0
+        if first and f[k] - gap > 0.1:
+            w = V[k].copy()
+            w[[2, 3, 6, 7, 10, 11]] -= d[k] * (L[k] - f[k] + gap)
+            new.append((k, w))
+        if last and r[k] - gap > 0.1:
+            w = V[k].copy()
+            w[[0, 1, 4, 5, 8, 9]] += d[k] * (L[k] - r[k] + gap)
+            new.append((k, w))
+    if not cut.any():
+        return 0
+    keep = np.flatnonzero(~cut)
+    src = np.r_[keep, [k for k, _ in new]].astype(int)
+    W = np.concatenate([V[keep], np.array([w for _, w in new]).reshape(-1, 12, 3)])
+    n, uv = np.asarray(part.normals, float).reshape(-1, 12, 3), np.asarray(part.uvs, float).reshape(-1, 12, 2)
+    tri = np.asarray(part.indices, int).reshape(-1, 6, 3)
+    tri = tri - tri.min(axis=(1, 2), keepdims=True)
+    part.positions = [tuple(v) for v in W.reshape(-1, 3).tolist()]
+    part.normals = [tuple(v) for v in n[src].reshape(-1, 3).tolist()]
+    part.uvs = [tuple(v) for v in uv[src].reshape(-1, 2).tolist()]
+    part.indices = [tuple(v) for v in (tri[src] + 12 * np.arange(len(src))[:, None, None]).reshape(-1, 3).tolist()]
+    return int(cut.sum())

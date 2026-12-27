@@ -390,9 +390,29 @@ def _raised(mesh, lines, ground, below, rails, cw):
     if strips:
         F = D.Field(strips)
         D.fill(F, mesh, mat="irl_concrete", cover=False)
-        D.shell(F, mesh, D.level_test([cw]), lambda q: B._ground_of(ground, q), over=D.lane_below(cw), railing=False,
+        lane, line = D.level_test([cw]), _runs_on(lines)
+        D.shell(F, mesh, lambda q, z: lane(q, z) | line(q, z), lambda q: B._ground_of(ground, q), over=D.lane_below(cw), railing=False,
                 keep_off=rails)
     return n_piers, metres
+
+
+def _runs_on(lines, reach=2.2, tol=0.6):
+    """goes_on for decks.shell: a track lies there at the level of the slab (the parapet of a raised stretch ran
+    across the rails where it comes down to the ground)."""
+    P = np.concatenate([t.p for t in lines])
+    H = np.concatenate([t.h for t in lines]) - RAIL_H - BALLAST_H
+    cells = {}
+    for k, key in enumerate(map(tuple, np.floor(P / 4.0).astype(int))):
+        cells.setdefault(key, []).append(k)
+
+    def test(Q, z):
+        out = np.zeros(len(Q), bool)
+        for i, (cx, cy) in enumerate(np.floor(np.asarray(Q) / 4.0).astype(int)):
+            js = [j for a in (-1, 0, 1) for b in (-1, 0, 1) for j in cells.get((cx + a, cy + b), ())]
+            if js:
+                out[i] = bool(((np.hypot(*(P[js] - Q[i]).T) < reach) & (np.abs(H[js] - z[i]) < tol)).any())
+        return out
+    return test
 
 
 def _open(mesh, t, surf, ground):

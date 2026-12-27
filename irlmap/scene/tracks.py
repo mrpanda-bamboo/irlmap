@@ -28,6 +28,7 @@ WAVE = {"tram": 45.0}    # m: shortest height wave
 WAVE_RAIL = 90.0
 RAIL_ABOVE = 0.38        # m rail head over the ground on open ballast (bed + sleeper + rail)
 STREET = "irl:street"    # tag of a heavy track whose rails lie in a street
+STREET_MIN = 45.0        # m
 SPREAD = 15.0            # m over which a bed kind is evened out along the track
 BESIDE = 6.5             # m: tracks on bridges this close have one height
 PAVED = ("Strasse_Weg", "uebrige_befestigte", "Trottoir", "Verkehrsinsel")
@@ -196,6 +197,7 @@ def classify(ways, polys, over=None, log=print):
     x = solve(g.n, [(ks[:, None], 1.0, val[ks], 1.0), (np.arange(g.n)[:, None], 1.0, 0.0, 1e-4),
                     (g.edges, (1.0, -1.0), 0.0, (SPREAD / KNOT) ** 2)] + g.tee_rows((SPREAD / KNOT) ** 2))
     street = x > 0.5
+    _drop_short(g, street)
     out, m = [w for k, w in enumerate(ways) if k not in set(heavy)], 0.0
     for w, q, s, ids in zip(g.ways, g.pts, g.s, g.ids):
         f = street[ids]
@@ -218,6 +220,34 @@ def classify(ways, polys, over=None, log=print):
     if m:
         log(f"Railways: {m / 1000:.1f} km of sidings run in streets (rails in the asphalt, no ballast)")
     return out
+
+
+def _drop_short(g, street):
+    """A street that only crosses the tracks (over a bridge or on the level) is no track in a street: pieces shorter
+    than STREET_MIN between two stretches of ballast. (Under a road bridge they paved the cutting.)"""
+    nb = [[] for _ in range(g.n)]
+    for (a, b), ln in zip(g.edges, g.len):
+        nb[a].append((int(b), ln))
+        nb[b].append((int(a), ln))
+    seen = np.zeros(g.n, bool)
+    for k0 in np.flatnonzero(street):
+        if seen[k0]:
+            continue
+        part, todo, rail, length = [], [int(k0)], set(), 0.0
+        seen[k0] = True
+        while todo:
+            k = todo.pop()
+            part.append(k)
+            for m, ln in nb[k]:
+                if not street[m]:
+                    rail.add(m)
+                    continue
+                length += ln / 2
+                if not seen[m]:
+                    seen[m] = True
+                    todo.append(m)
+        if len(rail) > 1 and length < STREET_MIN:
+            street[part] = False
 
 
 class Surfaces:

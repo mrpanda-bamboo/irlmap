@@ -113,7 +113,11 @@ def _embed(mesh, pts, left, gauge, surf, base, ok):
         for run in R._runs(ok):
             fall[run] = R.smooth_1d(fall[run], 3.0)
         even = fall[:, None] * cols[None, :]
-        Z = even + (Z - even).max(axis=1, keepdims=True)
+        # (a step in the paving under one rail alone is climbed like one under both, not within half a metre)
+        top = (Z - even).max(axis=1)
+        for run in R._runs(ok):
+            top[run] = rail_line(centre[run], top[run], line[run])
+        Z = even + top[:, None]
         for i in range(n - 1):
             if not (ok[i] and ok[i + 1]):
                 continue

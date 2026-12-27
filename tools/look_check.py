@@ -116,7 +116,15 @@ def check(T: Track) -> dict:
             out["mast on rails"] = np.array(on).reshape(-1, 3)
             out["pole in lane"] = foot[road]
         # ends: nothing of a rail goes on within 1.6 m on one side
-        out["rail ends"] = _ends(V[tram | has("rlhead")], inside)
+        # (one at a buffer stop, at a wall or under the roof of a hall is no fault)
+        P, D = _ends(V[tram | has("rlhead")], inside)
+        if len(P):
+            _, a, _ = T.cast(P - D * 1.6 + [0, 0, 0.95], D, 6.0, WALL)
+            _, u, _ = T.cast(P + [0, 0, 0.6], (0, 0, 1), 25.0, WALL)
+            roof = (u >= 0) & np.char.startswith(of[np.maximum(u, 0)], "1WALL_b") \
+                & ~np.char.startswith(of[np.maximum(u, 0)], "1WALL_br") & ~np.char.startswith(of[np.maximum(u, 0)], "1WALL_bw")
+            P = P[(a < 0) & ~roof]
+        out["rail ends"] = P
     w = has("catwire", "1WALL_catwire")
     if w.any():
         a, b = V[w].min(axis=1), V[w].max(axis=1)
@@ -144,9 +152,32 @@ def check(T: Track) -> dict:
             q = V[g].reshape(-1, 3)
             sz = np.ptp(q, axis=0)
             if np.hypot(sz[0], sz[1]) < 3.0 and 0.3 < sz[2] < 2.5:
-                small.append(q.mean(axis=0))
+                small.append((q.mean(axis=0), g))
+        # (a corner piece of a longer wall is not loose: another piece begins within 0.3 m of it)
+        lab_of = np.full(len(V), -1)
+        lab_of[m] = lab
+        W = V[m].reshape(-1, 3)
+        wl = np.repeat(lab, 3)
+        cells = {}
+        want = {c for _, g in small for c in _around(V[g].reshape(-1, 3))}
+        key = np.floor(W / 0.5).astype(int)
+        for j, c in enumerate(map(tuple, key.tolist())):
+            if c in want:
+                cells.setdefault(c, []).append(j)
+        loose = []
+        for c0, g in small:
+            q = np.unique(np.round(V[g].reshape(-1, 3), 2), axis=0)
+            js = [j for c in _around(q) for j in cells.get(c, ()) if wl[j] != lab_of[g[0]]]
+            if not js or np.linalg.norm(W[js][:, None] - q[None], axis=2).min() > 0.3:
+                loose.append(c0)
+        small = loose
         out["loose block"] = np.array(small).reshape(-1, 3)
     return out
+
+
+def _around(q):
+    k = {tuple(v) for v in np.floor(q / 0.5).astype(int).tolist()}
+    return {(a + i, b + j, c + h) for a, b, c in k for i in (-1, 0, 1) for j in (-1, 0, 1) for h in (-1, 0, 1)}
 
 
 def _ends(V, inside):
@@ -156,7 +187,7 @@ def _ends(V, inside):
     lv = np.abs(e[:, 1, 2] - e[:, 0, 2]) < 0.6 * L + 0.02
     e = e[lv & (L > 0.3)]
     if not len(e):
-        return np.zeros((0, 3))
+        return np.zeros((0, 3)), np.zeros((0, 3))
     P = np.concatenate([e[:, 0], e[:, 1]])
     D = np.concatenate([e[:, 0] - e[:, 1], e[:, 1] - e[:, 0]])
     D /= np.linalg.norm(D, axis=1, keepdims=True)
@@ -182,8 +213,9 @@ def _ends(V, inside):
         al = rel[:, 0] * D[n, 0] + rel[:, 1] * D[n, 1]
         la = np.abs(rel[:, 0] * D[n, 1] - rel[:, 1] * D[n, 0])
         bad[n] = not ((al > 0.15) & (al < 1.7) & (la < 0.35) & (np.abs(rel[:, 2]) < 0.6)).any()
-    P = P[bad]
-    return P[inside(P)] if len(P) else P
+    P, D = P[bad], np.c_[D[bad][:, :2], np.zeros(int(bad.sum()))]
+    ok = inside(P) if len(P) else np.zeros(0, bool)
+    return P[ok], D[ok]
 
 
 def score(groups) -> float:
