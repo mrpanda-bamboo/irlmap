@@ -604,10 +604,12 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     guardrails.build(roadside, roads, index, ground_at, osm=roadside.osm_rails, decks=steel, on_paved=paved.at,
                      near_house=lambda q: np.isfinite(roadside_mod._nearest_building(q, grid, cell, 1.5)), log=log)
     stone = bridges_mod.stone_roads(roads)
+    laid = [drawn, signage_mod.DrawnSurface(None, None, meshes=[paved.mesh])]
     n_wings = guardrails.wings(bridges, roads, index, ground_at, lambda bi, side: (
         bridges_mod.STONE_PARAPET if bi in stone else
         guardrails.EDGE_BEAM if bridges_mod.steel_edge(roads[bi], side) else
-        None if (getattr(roads[bi], "walks", None) or {}).get(side) else roads_mod.PARAPET[1]))
+        None if (getattr(roads[bi], "walks", None) or {}).get(side) else roads_mod.PARAPET[1]),
+        asphalt=lambda q, z: np.fmax(*(s.height(q, near=z) for s in laid)))
     log(f"Bridges: {n_wings} wing walls carry the road edges from the abutments to the banks")
     from .scene import deckgaps
     ramps.add(paved.mesh, ramps.triangles(bridges, lambda n: n == "pave_asphalt"))       # (joints between two decks)

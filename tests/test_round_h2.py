@@ -151,3 +151,12 @@ def test_island_outline_gets_points_between_far_corners():
     out = signage._dense(ring, 2.0)
     assert np.linalg.norm(out - np.roll(out, -1, axis=0), axis=1).max() <= 2.0 + 1e-9
     assert all((np.abs(out - q).sum(axis=1) < 1e-9).any() for q in ring)
+
+
+def test_asphalt_does_not_come_through_an_island():
+    from irlmap.scene import signage
+    ring = signage._dense(np.array([[0, 0], [20, 0], [20, 3], [0, 3]], float), 2.0)
+    hump = lambda q, near: 0.2 * np.clip(1 - np.abs(q[:, 1] - 1.5), 0, 1)
+    base = signage._over_asphalt(ring, np.zeros(len(ring)), hump)
+    assert 0.05 < base.max() <= 0.2 and base.min() >= 0
+    assert np.allclose(signage._over_asphalt(ring, np.zeros(len(ring)), lambda q, near: np.zeros(len(q))), 0)

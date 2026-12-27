@@ -1111,6 +1111,25 @@ def _dense(ring, step):
     return np.array(out)
 
 
+INSIDE = np.array([[1, 1, 1], [4, 1, 1], [1, 4, 1], [1, 1, 4], [1, 1, 0], [1, 0, 1], [0, 1, 1],
+                   [3, 1, 0], [1, 3, 0], [3, 0, 1], [1, 0, 3], [0, 3, 1], [0, 1, 3]], float)
+INSIDE /= INSIDE.sum(axis=1, keepdims=True)
+
+
+def _over_asphalt(ring, base, height, clear=0.04, most=0.2):
+    """base raised where the asphalt drawn under the island (height(points, near)) comes through its top."""
+    tri = np.array(triangulate(ring), int).reshape(-1, 3)
+    if not len(tri):
+        return base
+    q = np.einsum("sk,tkd->tsd", INSIDE, ring[tri])
+    top = np.einsum("sk,tk->ts", INSIDE, base[tri]) + ISLAND_KERB
+    z = height(q.reshape(-1, 2), top.ravel()).reshape(top.shape)
+    need = np.where(np.isfinite(z) & (np.abs(z - top) < 0.6), z + clear - top, 0.0).max(axis=1)
+    lift = np.zeros(len(base))
+    np.maximum.at(lift, tri.ravel(), np.repeat(np.clip(need, 0.0, most), 3))
+    return base + lift
+
+
 def _islands(mesh, roads, index, ground, av, ring_islands):
     if av is None:
         return 0
@@ -1148,6 +1167,7 @@ def _islands(mesh, roads, index, ground, av, ring_islands):
         # (between the corners of a long island the asphalt as drawn stood above it: shreds of grass)
         seen = _laid(roads, index, ring, base)
         base = np.where(np.isfinite(seen) & (np.abs(seen - base) < 0.6), np.fmax(seen, base), base)
+        base = _over_asphalt(ring, base, lambda q, near: _laid(roads, index, q, near))
         top = _island_body(mesh, ring, base, area)
         # bollard at both ends of the long axis
         cov = np.cov((ring - c).T)

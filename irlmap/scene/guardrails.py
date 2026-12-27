@@ -26,6 +26,7 @@ TAPER = 8.0             # m over which a free end goes down
 WAVE = ((0.0, 0.0), (0.075, 0.13), (0.075, 0.32), (0.0, 0.5), (0.075, 0.68), (0.075, 0.87), (0.0, 1.0))
 WING_MAX = 30           # m of wing wall at most
 WING_MIN = 3
+WING_LEVEL = 0.6         # m: asphalt beside the road edge less than this off its height: no wing there
 WING_GAP = 0.3          # bank this much below the road edge: the wing goes on
 EDGE_BEAM = 0.15        # edge beam of a bridge with guard rails above the road
 
@@ -321,8 +322,10 @@ def beam(mesh, base, z, out, ground=None, taper=TAPER) -> float:
     return L
 
 
-def wings(mesh, roads, index, ground, beam_h=None) -> int:
+def wings(mesh, roads, index, ground, beam_h=None, asphalt=None) -> int:
     """Low walls from the bridge ends along the road edge until the bank reaches the road.
+    asphalt(points, heights) -> height of the drawn road or paving there (NaN: none): where it lies at about the
+    road's level the wing ends (it stood as a lone block between two lanes: the ground is lower under them).
     beam_h(bridge road, side) -> height of the bridge's own edge above the road there."""
     built = 0
     level = _Level(roads, 0.05)
@@ -344,6 +347,9 @@ def wings(mesh, roads, index, ground, beam_h=None) -> int:
             g = RS._heights(ground, (outer + out * 0.25)[order])
             ze = np.array([_edge_z(r, side, int(i), hw[i]) for i in order])
             hit = level(k, inn[order], ze) | level(k, outer[order], ze)
+            if asphalt is not None:
+                near = np.array([asphalt((outer + out * d_)[order], ze) for d_ in (0.25, 0.8)])
+                hit |= (np.abs(np.nan_to_num(near, nan=1e6) - ze) < WING_LEVEL).any(axis=0)
             m = 0
             while m < len(order) and not hit[m] and np.isfinite(g[m]) and (ze[m] - g[m] > WING_GAP or m <= WING_MIN):
                 m += 1
