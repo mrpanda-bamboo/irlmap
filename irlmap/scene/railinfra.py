@@ -741,7 +741,8 @@ def _parked(mesh, tracks, grid, roads, index, ground):
     return n
 
 
-def _buffers(mesh, tracks, grid, ground):
+def _buffers(mesh, tracks, grid, ground, mouths=()):
+    """Buffer stops at dead ends; not where a track goes into a tunnel (mouths: the tunnels' ends)."""
     n = 0
     for T in tracks:
         if T.tram:
@@ -749,6 +750,8 @@ def _buffers(mesh, tracks, grid, ground):
         for e, s in ((0, -1.0), (-1, 1.0)):
             p, d = T.pts[e], T.dir[e] * s
             if not (T.good[e] and T.rail[e]) or any(ground(*(p + d * k)) is None for k in (6.0, 15.0)):
+                continue
+            if any(np.hypot(*(p - q)) < 6.0 for q in mouths):
                 continue
             if any((q - p) @ d > 0.5 and abs((q - p)[0] * d[1] - (q - p)[1] * d[0]) < 1.6 for q, *_ in grid.near(p, 7.0)
                    if np.hypot(*(q - p)) < 7.0):
@@ -785,7 +788,9 @@ def build(ways, areas, rail_meshes, roads, index, ground, rings, dsm=None, log=p
     st, n_poles, n_walls = _trams(mesh, tracks, trams, roads, index, ground, houses, dsm)
     km = _wires(mesh, tracks, sh, st, roads, index) / 1000
     n_wag = _parked(mesh, tracks, grid, roads, index, ground)
-    n_buf = _buffers(mesh, tracks, heavy, ground)
+    mouths = [np.asarray(w.pts[e], float) for w in ways if w.tags.get("railway") and len(w.pts) > 1
+              and w.tags.get("tunnel") not in (None, "no") for e in (0, -1)]
+    n_buf = _buffers(mesh, tracks, heavy, ground, mouths)
     log(f"Railway equipment: {km:.1f} km of overhead line, {n_masts} masts, {n_portals} portals, trams {n_poles} poles + "
         f"{n_walls} wall anchors, {n_plat} platforms, {n_wag} parked wagons, {n_buf} buffer stops")
     return mesh

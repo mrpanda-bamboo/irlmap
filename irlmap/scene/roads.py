@@ -3732,6 +3732,58 @@ def level_walls(roads) -> Mesh:
     return mesh
 
 
+def off_level_walls(mesh, roads) -> int:
+    """Paving that reaches through a level wall from the upper road down to the lower one is taken out: both
+    carriageways end at the wall, the sheet between them stuck out of it on both sides. Returns the triangles."""
+    A, B, low = [], [], []
+    for r in roads:
+        if r.cut is None or r.cut_low is None or r.z is None:
+            continue
+        d = r.dirs()
+        left = np.column_stack([-d[:, 1], d[:, 0]])
+        for col in (1, 0):
+            for run in _runs(np.isfinite(r.cut[:, col]) & r.cut_low[:, col] & (r.cut_other[:, col] >= 0)):
+                idx = np.arange(run.start, run.stop)
+                c = r.cut[idx, col]
+                q = r.pts[idx] + left[idx] * c[:, None]
+                zl = r.cross_z(idx, c[:, None])[:, 0]
+                zu = np.array([_surface_at_pts(roads[o], q[k:k + 1])[0] for k, o in enumerate(r.cut_other[idx, col])])
+                for k in range(len(idx) - 1):
+                    if min(zu[k] - zl[k], zu[k + 1] - zl[k + 1]) > 0.15:
+                        A.append(q[k])
+                        B.append(q[k + 1])
+                        low.append((min(zl[k], zl[k + 1]), max(zu[k], zu[k + 1])))
+    if not A:
+        return 0
+    A, B, low = np.array(A), np.array(B), np.array(low)
+    cross = lambda u, v: u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+    gone = 0
+    for part in mesh.parts.values():
+        if not len(part.indices):
+            continue
+        I = np.asarray(part.indices, int).reshape(-1, 3)
+        T = np.asarray(part.positions, float)[I]
+        lo, hi = T.min(axis=1), T.max(axis=1)
+        bad = np.zeros(len(T), bool)
+        for a, b, (z0, z1) in zip(A, B, low):
+            k = np.flatnonzero((lo[:, :2] <= np.maximum(a, b)).all(axis=1) & (hi[:, :2] >= np.minimum(a, b)).all(axis=1)
+                               & (hi[:, 2] > z0 + 0.1) & (lo[:, 2] < z1 + 0.5) & ~bad)
+            if not len(k):
+                continue
+            P = T[k][:, :, :2]
+            hit = np.zeros(len(k), bool)
+            for e in range(3):
+                p, q = P[:, e], P[:, (e + 1) % 3]
+                hit |= (cross(q - p, a - p) * cross(q - p, b - p) < 0) & (cross(b - a, p - a) * cross(b - a, q - a) < 0)
+            s = np.stack([cross(P[:, (e + 1) % 3] - P[:, e], (a + b) / 2 - P[:, e]) for e in range(3)])
+            hit |= (s > 0).all(axis=0) | (s < 0).all(axis=0)
+            bad[k[hit]] = True
+        if bad.any():
+            gone += int(bad.sum())
+            part.indices[:] = [tuple(int(v) for v in t) for t in I[~bad]]
+    return gone
+
+
 BEHIND_WALL = 1.1   # m: the ground goes down behind the wall too (under the upper road): a grid triangle
                     # from there down to the lower road stuck out through the wall as a lump
 

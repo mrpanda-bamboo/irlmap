@@ -43,12 +43,12 @@ def triangles(mesh, want=lambda name: True):
     return np.concatenate(T) if T else np.zeros((0, 3, 3))
 
 
-def flat(T):
+def flat(T, steepest=0.45):
     """Neither upright nor degenerate."""
     n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
     a = np.linalg.norm(n, axis=1)
     slope = np.hypot(n[:, 0], n[:, 1]) / np.maximum(np.abs(n[:, 2]), 1e-9)
-    return (a > 1e-6) & (slope < 0.45)
+    return (a > 1e-6) & (slope < steepest)
 
 
 def rims(T, weld=0.02):

@@ -722,7 +722,7 @@ def _canopy_posts(mesh, roofs, zfloor, inset=0.6, size=0.24, ground=None):
         near = pts[np.argsort(np.linalg.norm(xy - q, axis=1))[:3]]
         z1 = float(near[:, 2].min()) - 0.05
         z0 = zfloor if ground is None else float(ground(q[:1], q[1:2])[0])
-        if z1 - z0 < 2.0 or z1 - z0 > POST_MAX:
+        if not 2.0 <= z1 - z0 <= POST_MAX:      # (nor beyond the edge of the map, where the ground is nan)
             continue
         h = size / 2
         for (ax, ay), (bx, by), n in (((-h, -h), (h, -h), (0, -1)), ((h, -h), (h, h), (1, 0)),

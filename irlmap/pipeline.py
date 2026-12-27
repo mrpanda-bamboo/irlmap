@@ -455,6 +455,9 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     before = {mat: np.asarray(part.positions, float) for mat, part in paved.mesh.parts.items()}
     report.cleared += validate.clear_mesh(paved.mesh, roads, margin=0.3, gap=0.02)
     n_low = paved_mod.drop_lowered(paved.mesh, before) + paved_mod.drop_cliffs(paved.mesh)
+    n_wall = roads_mod.off_level_walls(paved.mesh, roads)
+    if n_wall:
+        log(f"Paving: {n_wall} triangles reaching through a wall between two levels left out")
     if n_low:
         log(f"Paving: {n_low} triangles standing upright between two levels left out")
     # terrain stays under paving (and its triangles under the main roads, see clear_edges)
@@ -486,6 +489,8 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     net = tracks_mod.Network(data.ways, ground_at, tracks_mod.Surfaces(signage_mod._drawn(roads, index), pave_drawn), dsm.sample)
     if railways_mod.cut_banks(tiles, net, roads, log, ground_at):
         _, ground_at = validate._tile_sampler(tiles)
+    from .scene import railportals
+    roadside.extend(railportals.build(data.ways, net, ground_at, log))
     roadside.extend(railways_mod.build(data.ways, roads, index, ground_at, log, pave=pave_drawn, viaducts=rail_bridges, net=net))
     from .scene import tram as tram_mod
     tram_rails, tram_slabs, tram_tops = tram_mod.build(data.ways, roads, index, ground_at, paved.mesh, log=log, net=net)
@@ -512,7 +517,7 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     drawn = signage_mod._drawn(roads, index)          # (the ribbons as they are written)
     tunnels_mod.clear_tubes(list(paved.mesh.parts.values()), roads, log, what="paving")
     built = ramps.surface(drawn.meshes)
-    n_low = validate.clear_drawn(tiles, built[ramps.flat(built)])
+    n_low = validate.clear_drawn(tiles, built[ramps.flat(built, 2.5)])     # (also where an edge folds down to the next road)
     log(f"Terrain: {n_low} points lying on the built carriageways lowered under them")
     ground_t = [np.asarray(t.positions, float)[np.asarray(t.indices, int).reshape(-1, 3)] for t in tiles if len(t.indices)]
     kit = ramps.triangles(roadside, lambda n: n in FLAT_KIT)
