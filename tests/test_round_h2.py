@@ -95,3 +95,40 @@ def test_bridge_with_ground_at_its_ends_stays():
     from irlmap.scene import bridges
     a, b = Way([(-60, 0), (-2, 0)], highway="tertiary"), Way([(-2, 0), (32, 0)], highway="tertiary", bridge="yes")
     assert bridges.reach_ground([a, b], Cutting(), lambda *_: None) == 0
+
+
+def test_buffer_stops_at_tram_sidings_and_beside_another_dead_end():
+    from types import SimpleNamespace as NS
+    from irlmap.mesh import Mesh
+    from irlmap.scene import railinfra as ri
+
+    def track(y, tram, tags):
+        pts = np.column_stack([np.arange(0, 41, 2.0), np.full(21, float(y))])
+        d = np.tile([1.0, 0.0], (21, 1))
+        on = np.ones(21, bool)
+        return NS(pts=pts, dir=d, z=np.zeros(21), rail=on, good=on, tram=tram, tags=tags)
+
+    def count(tracks, street=lambda p: False):
+        grid = ri._Grid(16.0)
+        for t in tracks:
+            for p in t.pts:
+                grid.add(p, (p, None))
+        return ri._buffers(Mesh(), tracks, grid, lambda x, y: 0.0, (), street)
+
+    assert count([track(0, False, {})]) == 2
+    assert count([track(0, True, {"service": "yard"})]) == 2
+    assert count([track(0, True, {})]) == 0                                       # a line in a street
+    assert count([track(0, True, {"service": "yard"})], lambda p: True) == 0      # never on a carriageway
+    a, b = track(0, False, {}), track(1.5, False, {})
+    b.pts = b.pts + [1.0, 0.0]                                                    # ends a metre further on beside it
+    assert count([a, b]) == 4
+
+
+def test_track_does_not_dive_into_the_hollow_behind_a_short_bridge():
+    """Bridge deck and street at 10 m, the ground at the bridge's foot at 5 m for the last points of the bridge."""
+    from irlmap.scene import tracks as K
+    ways = [Way([(-80, 0), (0, 0)], railway="tram", bridge="yes"), Way([(0, 0), (80, 0)], railway="tram")]
+    ground = lambda x, y: 0.0 if x < -20 else 5.0 if x < 8 else 10.0
+    net = K.Network(ways, ground, None, lambda x, y: 10.0 if x < -20 else ground(x, y))
+    H = np.concatenate([H for _, q, s, H, zg in net])
+    assert H.min() > 9.0 and H.max() < 11.0

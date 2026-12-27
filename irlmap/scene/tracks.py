@@ -276,6 +276,8 @@ MOUTH = 35.0             # m before a tunnel in which the ground may be the bank
 SKIP = 0.5               # cost of a point on a bridge without a height
 NO_END = 6.0             # cost of a bridge that does not come near the ground where its approach begins
 BANK = 14.0              # m behind the end of a bridge
+HOLLOW = 45.0            # m on both sides of a bridge's end where the track may not dive into the hollow under the bridge
+SAG = 0.02               # (its slope down into a real dip there)
 LOOK = 12                # points without a height in a row
 CLEAR_OF_GROUND = 1.5    # m the surface model / a road deck must stand above the ground to be the bridge
 
@@ -315,6 +317,7 @@ class Network:
         flat = np.isfinite(on) & (np.abs(on - zg) < 0.8) & ~bridge
         d[flat], w[flat] = on[flat], 5.0
         b = np.flatnonzero(bridge)
+        hollow = np.zeros(n, bool)
         if len(b):
             free = np.zeros(n, bool)            # knots where a bridge ends and its approach begins
             for wy, ids in zip(ways, g.ids):
@@ -324,8 +327,11 @@ class Network:
             zb, wb = self._one_line(b, zb, wb, free, surf, deck)
             zb = np.where(street[b], zb, np.where(wb > 2, zb, zb + 0.1))
             d[b], w[b] = zb, wb
+            hollow = self._hollows(d, w, bridge, np.flatnonzero(free & bridge))
         dark = self._mouths(d, w, holes)
+        w[hollow] = 0.0
         self._ramps(d, w, bridge, tram)
+        w[hollow] = 0.0
         lam = np.where(tram[g.bends[:, 1]], (WAVE["tram"] / KNOT / 6.283) ** 4, (WAVE_RAIL / KNOT / 6.283) ** 4) \
             if len(g.bends) else np.zeros(0)
         base = [(g.bends, (1.0, -2.0, 1.0), 0.0, lam), (g.edges, (1.0, -1.0), 0.0, 1e-3)] + g.tee_rows(60.0) \
@@ -339,7 +345,7 @@ class Network:
             out = bridge & (w > 0) & (w < 2) & (np.abs(d - H) > (1.0 if turn else 1.8))
             w[out] = 0.0
             # a ramp road beside or under a raised track carries it
-            up = (H > zg + 1.0) & ~flat
+            up = (H > zg + 1.0) & ~flat & ~hollow
             if up.any():
                 z = surf.height(g.P[up], H[up])
                 # (raised itself: a quay a metre under a tram bridge pulled the bridge down onto the bank)
@@ -347,6 +353,35 @@ class Network:
                 d[np.flatnonzero(up)[ok]], w[np.flatnonzero(up)[ok]] = z[ok], 5.0
         self.H = self._no_humps(np.where(dark, H, np.maximum(H, zg - 0.3)), tram)
         self.bridge = bridge
+
+    def _hollows(self, d, w, bridge, ends):
+        """Knots around the end of a bridge (ends) that lie in a hollow: higher ones on both sides. A bridge mapped too
+        short took the ground at its foot for its last points: the track dived off it and climbed up again."""
+        g = self.g
+        out = np.zeros(g.n, bool)
+        nb = [[] for _ in range(g.n)]
+        for (a, b), ln in zip(g.edges, g.len):
+            nb[a].append((int(b), ln))
+            nb[b].append((int(a), ln))
+        for e in ends:
+            far = {e: 0.0}                          # distance along the track, minus on the bridge
+            for sign in (-1.0, 1.0):
+                todo = [(m, ln) for m, ln in nb[e] if bridge[m] == (sign < 0)]
+                while todo:
+                    m, s = todo.pop()
+                    if s > HOLLOW or abs(far.get(m, 1e9)) <= s:
+                        continue
+                    far[m] = sign * s
+                    todo += [(j, s + ln) for j, ln in nb[m] if j != e]
+            k = np.array([j for j in far if w[j] > 0], int)
+            if len(k) < 3:
+                continue
+            t = np.array([far[j] for j in k])
+            gap = t[None] - t[:, None]
+            low = d[k][None] - SAG * np.abs(gap)
+            need = np.minimum(np.where(gap > 0, low, -np.inf).max(axis=1), np.where(gap < 0, low, -np.inf).max(axis=1))
+            out[k[need - d[k] > 0.6]] = True
+        return out
 
     def _mouths(self, d, w, holes):
         """Tracks before a tunnel run on into the bank: they climbed the slope over the portal. True where the ground

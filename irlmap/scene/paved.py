@@ -1587,6 +1587,8 @@ def cut_walls(tiles, roads, index, log=print, solids=None, feet=None) -> Mesh:
                 if len(seg_i) < 2:
                     continue
                 oo = np.array([np.median(o[seg_i][max(0, k - 2):k + 3]) for k in range(len(seg_i))])
+                if len(oo) > 4:                    # (found in steps of half a metre: the wall ran in a zigzag)
+                    oo = np.maximum(R.smooth_1d(oo, 2.5), r.hw + 0.2)
                 S = np.column_stack([P[seg_i] + left[seg_i] * (sg * oo)[:, None], r.z[seg_i]])
                 if np.sum(np.hypot(*np.diff(S[:, :2], axis=0).T)) < CUT_MIN:
                     continue

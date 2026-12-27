@@ -806,20 +806,22 @@ def _parked(mesh, tracks, grid, roads, index, ground):
     return n
 
 
-def _buffers(mesh, tracks, grid, ground, mouths=()):
-    """Buffer stops at dead ends; not where a track goes into a tunnel (mouths: the tunnels' ends)."""
+def _buffers(mesh, tracks, grid, ground, mouths=(), street=None):
+    """Buffer stops at dead ends; not where a track goes into a tunnel (mouths: the tunnels' ends). grid: all tracks.
+    Trams get one where a siding ends off the carriageways (street(p) -> bool)."""
     n = 0
     for T in tracks:
-        if T.tram:
-            continue
         for e, s in ((0, -1.0), (-1, 1.0)):
             p, d = T.pts[e], T.dir[e] * s
+            if T.tram and (T.tags.get("service") not in ("yard", "siding", "spur") or street is None or street(p) or street(p + d * 2)):
+                continue
             if not (T.good[e] and T.rail[e]) or any(ground(*(p + d * k)) is None for k in (6.0, 15.0)):
                 continue
             if any(np.hypot(*(p - q)) < 6.0 for q in mouths):
                 continue
-            if any((q - p) @ d > 0.5 and abs((q - p)[0] * d[1] - (q - p)[1] * d[0]) < 1.6 for q, *_ in grid.near(p, 7.0)
-                   if np.hypot(*(q - p)) < 7.0):
+            # (a track that goes on ahead; one ending beside it is no continuation)
+            if any((q - p) @ d > 0.5 and abs((q - p)[0] * d[1] - (q - p)[1] * d[0]) < min(1.6, 0.4 + 0.35 * ((q - p) @ d))
+                   for q, *_ in grid.near(p, 7.0) if np.hypot(*(q - p)) < 7.0):
                 continue
             m = np.array([-d[1], d[0]])
             c = p - d * 0.6
@@ -865,7 +867,8 @@ def build(ways, areas, rail_meshes, roads, index, ground, rings, dsm=None, log=p
     n_wag = _parked(mesh, tracks, grid, roads, index, ground)
     mouths = [np.asarray(w.pts[e], float) for w in ways if w.tags.get("railway") and len(w.pts) > 1
               and w.tags.get("tunnel") not in (None, "no") for e in (0, -1)]
-    n_buf = _buffers(mesh, tracks, heavy, ground, mouths)
+    from .roadside import _covered
+    n_buf = _buffers(mesh, tracks, grid, ground, mouths, lambda p: bool(_covered(roads, index, None, p[None], 1.0)[0]))
     log(f"Railway equipment: {km:.1f} km of overhead line, {n_masts} masts, {n_portals} portals, trams {n_poles} poles + "
         f"{n_walls} wall anchors, {n_plat} platforms, {n_wag} parked wagons, {n_buf} buffer stops")
     return mesh

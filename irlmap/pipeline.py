@@ -494,7 +494,8 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     if railways_mod.cut_banks(tiles, net, roads, log, ground_at):
         _, ground_at = validate._tile_sampler(tiles)
     from .scene import railportals
-    roadside.extend(railportals.build(data.ways, net, ground_at, log))
+    rail_portals = railportals.build(data.ways, net, ground_at, log)
+    roadside.extend(rail_portals)
     roadside.extend(railways_mod.build(data.ways, roads, index, ground_at, log, pave=pave_drawn, viaducts=rail_bridges, net=net))
     from .scene import tram as tram_mod
     tram_rails, tram_slabs, tram_tops = tram_mod.build(data.ways, roads, index, ground_at, paved.mesh, log=log, net=net,
@@ -716,7 +717,7 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
                      lambda q: validate.over_lane(roads, q, every), log)
     n_cut = overhead.clip_wires(roadside, np.concatenate([np.zeros((0, 3, 3))] + [
         ramps.triangles(m, lambda n: not n.startswith("irl_d_")) + [*off, 0.0] for m, off in chunks.values()]
-        + [ramps.triangles(bridges), ramps.triangles(rail_bridges)]))
+        + [ramps.triangles(bridges), ramps.triangles(rail_bridges), ramps.triangles(rail_portals)]))
     if n_cut:
         log(f"Overhead lines: {n_cut} wires end at the wall they met")
     from .scene import plugs

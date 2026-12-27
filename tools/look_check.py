@@ -67,6 +67,10 @@ def check(T: Track) -> dict:
     nz = np.abs(nn[:, 2]) / ln
     lo, hi = T.pos[:, :2][np.unique(T.idx[has("1GROUND_t")])].min(axis=0), T.pos[:, :2][np.unique(T.idx[has("1GROUND_t")])].max(axis=0)
     inside = lambda p, d=12.0: ((p[:, :2] > lo + d) & (p[:, :2] < hi - d)).all(axis=1)
+    # (a map along a road has a ragged border: ground must go on ahead of a rail that ends)
+    cells = np.unique(np.floor(V[has("1GROUND_t")].mean(axis=1)[:, :2] / 32.0).astype(int), axis=0)
+    cells = {tuple(q) for q in cells.tolist()}
+    goes_on = lambda p, d: np.array([tuple(q) in cells for q in np.floor((p[:, :2] + d[:, :2] * 16.0) / 32.0).astype(int).tolist()], bool)
     out = {}
     tram, head = has("rltram"), has("rlhead") & (nz > 0.5)
     rail = tram | head
@@ -118,6 +122,9 @@ def check(T: Track) -> dict:
         # ends: nothing of a rail goes on within 1.6 m on one side
         # (one at a buffer stop, at a wall or under the roof of a hall is no fault)
         P, D = _ends(V[tram | has("rlhead")], inside)
+        if len(P):
+            ok = goes_on(P, D)
+            P, D = P[ok], D[ok]
         if len(P):
             _, a, _ = T.cast(P - D * 1.6 + [0, 0, 0.95], D, 6.0, WALL)
             _, u, _ = T.cast(P + [0, 0, 0.6], (0, 0, 1), 25.0, WALL)
