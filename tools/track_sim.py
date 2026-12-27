@@ -172,6 +172,11 @@ def beside(T: Track, name, p, v, found):
     for i, k in zip(*np.nonzero(np.isnan(H) & (ok & ~far)[:, None])):
         q = np.array([[*(p[i, :2] + left[i] * offs[k]), base[i]]])
         if np.isnan(T.down(q, above=30.0, reach=90.0)[0][0]):    # (not just inside a bank)
+            # (behind the wall of a tunnel: a wall at both heights between the driver and the gap)
+            o = np.array([[p[i, 0], p[i, 1], base[i] + h] for h in (0.5, 1.4)])
+            t, hit, _ = T.cast(o, np.tile([*(left[i] * np.sign(offs[k])), 0.0], (2, 1)), abs(offs[k]) + 0.05, WALL)
+            if (hit >= 0).all():
+                continue
             found.append(("gap", float(q[0, 0]), float(q[0, 1]), float(offs[k]), "-", name))
     if name == "ideal line":
         return
