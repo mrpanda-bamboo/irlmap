@@ -2874,6 +2874,19 @@ def driven(r) -> np.ndarray:
     return keep
 
 
+SCRAP = 10      # points: a road seen for no longer than this between two others carries no lines
+
+
+def bare_scraps(marks, keep):
+    """No lines on the short rest of a road that shows between two others (a link between two
+    carriageways): its strokes would lie crosswise in the middle of their lines."""
+    marks = marks.copy()
+    for run in _runs(keep):
+        if run.start > 0 and run.stop < len(keep) and run.stop - run.start <= SCRAP:
+            marks[run] = "noe0c0"
+    return marks
+
+
 def ribbons(roads, chunk_len=160.0, index=None):
     """Yield (name, Mesh) road surface pieces of at most chunk_len metres (Z up, local frame). Pieces
     also end where the marking changes (Swiss line types along the road, see assign_markings)."""
@@ -2886,6 +2899,8 @@ def ribbons(roads, chunk_len=160.0, index=None):
             continue
         keep = drawn(r)
         marks = r.mark if r.mark is not None and len(r.mark) == len(r.pts) else np.full(len(r.pts), "", object)
+        if r.marked and not r.ring:
+            marks = bare_scraps(marks, keep)
         for run in _runs(keep):
             idx = np.arange(run.start, run.stop)
             if len(idx) < 2:

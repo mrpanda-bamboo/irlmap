@@ -5,7 +5,7 @@ import pytest
 
 from irlmap import native
 from irlmap.mesh import Mesh
-from irlmap.scene import overhead, railinfra, railways, tram
+from irlmap.scene import overhead, railinfra, railways, roads, tram
 
 
 class Step:
@@ -173,3 +173,10 @@ def test_asphalt_settles_under_what_covers_it():
     assert decks.settle(p, lambda q, near: np.where(q[:, 0] < 10, 0.05, np.nan)) == 4
     z = np.array(p.positions)[:, 2]
     assert np.allclose(z[:4], 0.04) and np.allclose(z[4:], 0.1)
+
+
+def test_short_rest_of_a_link_has_no_lines():
+    keep = np.array([0, 0, 1, 1, 1, 0, 0], bool)
+    marks = np.full(7, "d3e0c0", object)
+    assert set(roads.bare_scraps(marks, keep)[2:5]) == {"noe0c0"} and set(marks) == {"d3e0c0"}
+    assert set(roads.bare_scraps(marks, np.array([1, 1, 1, 0, 0, 0, 0], bool))) == {"d3e0c0"}

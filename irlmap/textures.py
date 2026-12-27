@@ -204,14 +204,14 @@ def road_textures(width_m: float, style: str, lanes: int = 2, seed: int = 1, w: 
             for c in (edge, 1 - edge):
                 paint[:, np.abs(u - c) < line_w / 2] = 1
         if style == "oneway":
-            lane_dash = dashed(CENTRE["d3"] if centre == "d3" else CENTRE["d6"])
+            lane_dash = dashed(CENTRE[centre if centre in ("d3", "no") else "d6"])
             for c in [k / n_lanes for k in range(1, n_lanes)]:
                 paint[np.ix_(lane_dash, np.abs(u - c) < line_w / 2)] = 1
         else:
             paint[np.ix_(dashed(CENTRE.get(centre, CENTRE["d6"])), np.abs(u - 0.5) < line_w / 2)] = 1
             if lanes >= 4:     # multi-lane two-way road: lane lines in each half
                 per = lanes // 2
-                lane_dash = dashed(CENTRE["d3"] if centre == "d3" else CENTRE["d6"])
+                lane_dash = dashed(CENTRE[centre if centre in ("d3", "no") else "d6"])
                 for k in range(1, per):
                     for c in (0.5 * k / per, 1 - 0.5 * k / per):
                         paint[np.ix_(lane_dash, np.abs(u - c) < line_w / 2)] = 1
