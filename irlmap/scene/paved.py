@@ -1141,6 +1141,7 @@ RURAL_NEAR = 5.0    # m beside a road outside built-up areas: no walls at paving
 EDGE_SMOOTH = 3     # lattice points either side averaged along a paving edge before it carries a wall
 EDGE_TOL = 0.45     # m: Douglas-Peucker tolerance of the wall line
 SEG_MIN = 1.2       # m: shorter wall pieces are merged into their neighbours (no zig-zag footprint)
+WALL_MIN = 2.5      # m: what is left of a wall between roads and houses must be this long (no lone stubs)
 SOLID_NEAR = 1.6    # m: a paving edge this close to a building wall or a surveyed wall gets no wall of ours
 
 
@@ -1373,7 +1374,7 @@ def _off_roads(seg, hs, cw, up, step=0.5, solids=None):
         if run.stop - run.start < 2:
             continue
         q = _simplify(P[run], 0.01)          # (back to the original vertices + the cut ends)
-        if np.sum(np.hypot(*np.diff(q[:, :2], axis=0).T)) >= 1.0:
+        if np.sum(np.hypot(*np.diff(q[:, :2], axis=0).T)) >= WALL_MIN:
             out.append((q[:, :3], q[:, 3]))
     return out
 
@@ -1414,6 +1415,9 @@ def _wall_run(out, seg, hs, roads, pairs, up, tiles=None, ground=None, crown=0.2
     on_road = R.within_carriageway(roads, pairs, probe, 0.3) if pairs else np.zeros(len(mids), bool)
     by_tile = {(tl.i, tl.j): tl for tl in tiles} if tiles else {}
     there = ~on_road & (ln >= 0.05)
+    for r in R._runs(there):
+        if ln[r].sum() < WALL_MIN:
+            there[r] = False
     # the wall's back follows its bends (mitred, at most twice its depth)
     back = np.vstack([nrm[:1], nrm[:-1] + nrm[1:], nrm[-1:]]) if len(nrm) else np.zeros((0, 2))
     back /= np.maximum(np.hypot(*back.T), 1e-6)[:, None]
@@ -1429,7 +1433,7 @@ def _wall_run(out, seg, hs, roads, pairs, up, tiles=None, ground=None, crown=0.2
         if ln[k] < 0.05:
             continue
         a, b, n = seg[k], seg[k + 1], nrm[k]
-        if on_road[k]:
+        if not there[k]:
             s0 += ln[k]
             continue
         u0, u1 = s0 / 2.5, (s0 + ln[k]) / 2.5
