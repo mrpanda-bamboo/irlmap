@@ -1,11 +1,13 @@
 """Builds the tracks one at a time; each only starts when enough memory is free."""
-import subprocess,sys,time,psutil,ctypes
+import json,subprocess,sys,time,psutil,ctypes
 class M(ctypes.Structure):
     _fields_=[("l",ctypes.c_ulong),("load",ctypes.c_ulong)]+[(k,ctypes.c_ulonglong) for k in "tp ap tpf apf tv av aev".split()]
 def free():
     m=M(); m.l=ctypes.sizeof(m); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
     return min(m.ap,m.apf)/2**30
-RAM={"bern_altstadt":19,"zuerich_west":21,"basel_mitte":21}
+RAM={"bern_altstadt":19,"zuerich_west":21,"basel_mitte":21,"glarus_netstal":13}
+try: RAM.update(json.load(open("cache/build_ram.json")))      # own tracks: {"request name": GB}
+except OSError: pass
 jobs=[(a,RAM.get(a,18)) for a in sys.argv[2:]]      # py tools/build_queue.py <how many> <request names ...>
 n=0; t0=time.time()
 stop=int(sys.argv[1])
