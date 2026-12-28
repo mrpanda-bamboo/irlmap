@@ -512,6 +512,9 @@ def launch(track: str, car: str, skin: str, *, driver="Driver", time_of_day_min=
     if race.exists() and not (cfg / "race.ini.irlmap-backup").exists():
         safe_write(cfg / "race.ini.irlmap-backup", race.read_bytes())
     sun_angle = (time_of_day_min - 13 * 60) / 60 * 16  # AC: -80..80 degrees around 08:00-18:00
+    wind = ""
+    if ses.get("wind") is not None:    # (films: 0 = the clouds stand still)
+        wind = f"[WIND]\nSPEED_KMH_MIN={ses['wind']}\nSPEED_KMH_MAX={ses['wind']}\nDIRECTION_DEG=0\n\n"
     ini = f"""[RACE]
 TRACK={track}
 CONFIG_TRACK={layout}
@@ -546,7 +549,7 @@ TIME_MULT={int(ses["time_mult"])}
 CLOUD_SPEED=0.2
 
 {weathers_.race_ini(weather)}
-[TEMPERATURE]
+{wind}[TEMPERATURE]
 AMBIENT={int(ses["ambient"])}
 ROAD={int(ses["ambient"]) + 6}
 

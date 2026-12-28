@@ -584,16 +584,52 @@ def canopy_texture() -> Image.Image:
 
 
 def pump_texture() -> Image.Image:
-    """Fuel pump: white body, red top, dark display and nozzle holders."""
-    from PIL import ImageDraw
-    img = Image.new("RGB", (128, 256), (228, 228, 224))
+    """Fuel pump: red head, display with litres and price, grade buttons, two nozzles with hoses, dark foot.
+    Drawn upright and turned by 180 degrees at the end: v = 0 (the foot) is the first row, and u runs from right to left on the box."""
+    from PIL import ImageDraw, ImageFont
+    w, h = 512, 1024
+    k = 2                                    # (drawn twice as big: smooth edges)
+    img = Image.new("RGB", (w * k, h * k), (226, 227, 224))
     d = ImageDraw.Draw(img)
-    d.rectangle([0, 0, 127, 40], fill=(190, 30, 36))
-    d.rectangle([24, 60, 104, 110], fill=(30, 34, 40))
-    d.rectangle([20, 140, 50, 200], fill=(60, 60, 64))
-    d.rectangle([78, 140, 108, 200], fill=(60, 60, 64))
-    d.rectangle([0, 236, 127, 255], fill=(90, 90, 92))
-    return img
+
+    def font(size):
+        for name in ("seguisb.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"):
+            try:
+                return ImageFont.truetype(name, size * k)
+            except OSError:
+                pass
+        return ImageFont.load_default()
+
+    def rect(x0, y0, x1, y1, fill, r=0, line=None):
+        d.rounded_rectangle([x0 * k, y0 * k, x1 * k, y1 * k], r * k, fill=fill, outline=line, width=3 * k if line else 1)
+
+    def text(x, y, t, size, fill, anchor="mm"):
+        d.text((x * k, y * k), t, font=font(size), fill=fill, anchor=anchor)
+
+    rect(0, 0, w, 150, (196, 28, 34))
+    rect(0, 150, w, 160, (244, 244, 242))
+    text(w / 2, 78, "FUEL", 96, (250, 250, 248))
+    rect(56, 200, 456, 420, (24, 27, 32), 14, (150, 152, 154))
+    for y, t, unit in ((262, "42.60", "L"), (356, "75.80", "CHF")):
+        rect(84, y - 40, 352, y + 40, (176, 196, 172), 6)
+        text(338, y, t, 66, (22, 30, 24), "rm")
+        text(404, y, unit, 34, (232, 234, 232))
+    for q, (colour, t) in enumerate((((32, 132, 70), "95"), ((36, 92, 168), "98"), ((26, 26, 28), "D"))):
+        x = 84 + q * 124
+        rect(x, 452, x + 96, 520, colour, 12)
+        text(x + 48, 486, t, 44, (250, 250, 250))
+    for x0, colour in ((60, (32, 132, 70)), (276, (26, 26, 28))):
+        rect(x0, 556, x0 + 176, 800, (92, 95, 99), 16, (62, 64, 68))
+        d.arc([(x0 + 24) * k, 690 * k, (x0 + 152) * k, 900 * k], 0, 180, fill=(20, 20, 22), width=14 * k)      # hose
+        d.line([((x0 + 145) * k, 795 * k), ((x0 + 145) * k, 600 * k)], fill=(20, 20, 22), width=14 * k)
+        d.line([((x0 + 31) * k, 795 * k), ((x0 + 31) * k, 716 * k)], fill=(20, 20, 22), width=14 * k)
+        rect(x0 + 18, 640, x0 + 62, 740, colour, 12)                                                            # nozzle
+        d.line([((x0 + 40) * k, 650 * k), ((x0 + 96) * k, 596 * k)], fill=(196, 199, 202), width=16 * k)
+        rect(x0 + 34, 622, x0 + 76, 664, colour, 10)
+    rect(0, 930, w, h, (58, 60, 64))
+    d.rectangle([0, 0, 8 * k, h * k], fill=(188, 189, 188))       # edges of the housing
+    d.rectangle([(w - 8) * k, 0, w * k, h * k], fill=(188, 189, 188))
+    return img.resize((w, h), Image.LANCZOS).transpose(Image.ROTATE_180)
 
 
 def fence_texture(size=256) -> Image.Image:

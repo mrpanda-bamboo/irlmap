@@ -147,6 +147,29 @@ def split(photo, game, by, t, n):
     return a
 
 
+def fuel(im, t, n):
+    """The refuelling panel of the game (irlmap_hud): 15 s until the tank is full, shown faster."""
+    if t < 0:
+        return im
+    f = ease((t - 0.35) / (n - 1.0)) if t > 0.35 else 0.0
+    a = ease(t / 0.3)
+    lay = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    w, h, x, y = 1240, 330, 1300, 250 - (1 - a) * 60
+    d.rounded_rectangle((x * U, y * U, (x + w) * U, (y + h) * U), 44 * U, fill=(16, 18, 21, int(225 * a)))
+    full = f >= 0.999
+    d.text(((x + 64) * U, (y + 120) * U), "Tank is full" if full else "Refuelling", font=font(88), fill=(255, 255, 255, int(255 * a)), anchor="ls")
+    left = "" if full else f"{int(np.ceil(15 * (1 - f)))} s"
+    d.text(((x + w - 64) * U, (y + 120) * U), left, font=font(88), fill=(60, 214, 120, int(255 * a)), anchor="rs")
+    x0, x1, by = x + 64, x + w - 64, y + 172
+    d.rounded_rectangle((x0 * U, by * U, x1 * U, (by + 26) * U), 13 * U, fill=(70, 74, 80, int(255 * a)))
+    level = 0.12 + 0.88 * f
+    d.rounded_rectangle((x0 * U, by * U, (x0 + (x1 - x0) * level) * U, (by + 26) * U), 13 * U, fill=(60, 214, 120, int(255 * a)))
+    d.text((x0 * U, (y + 272) * U), f"{level * 64:.0f} / 64 l", font=font(52, False), fill=(200, 204, 210, int(255 * a)), anchor="ls")
+    im.paste(lay, (0, 0), lay)
+    return im
+
+
 def end(t, n):
     im = Image.new("RGB", (W, H), (13, 14, 17))
     logo = Image.open(Path(__file__).resolve().parents[1] / "irlmap/web/static/icon-512.png").convert("RGBA")
@@ -168,15 +191,19 @@ def frame(job):
     elif "end" in s:
         return end(t, n).tobytes()
     elif "split" in s:
-        im = split(e["photo"]["file"], str(sorted((FRAMES / s["split"]).glob("f*.jpg"))[0]), e["photo"]["by"], t, n)
+        im = split(e["photo"]["file"], str(sorted((FRAMES / s["split"]).glob("f*.jpg"))[-1]), e["photo"]["by"], t, n)
     elif "still" in s:
         k = min(int(t / n * len(s["still"])), len(s["still"]) - 1)
         im = fit(picture(s["still"][k]), 1 + 0.04 * (t / n), s.get("at", (0.5, 0.5)))
     else:
         k = int(round((s.get("from", 0) + t) * FPS))
+        if "hold" in s:                     # the picture stands still from there on
+            k = min(k, int(s["hold"] * FPS))
         z = s.get("zoom", [1, 1])
         im = fit(picture(str(FRAMES / s["scene"] / f"f{k:05d}.jpg")), z[0] + (z[1] - z[0]) * t / n)
         im = lift(im, s.get("lift", e.get("lift", 1.0)))
+        if "fuel" in s:                     # from this second on the panel fills up
+            im = fuel(im, t - s["fuel"], n - s["fuel"])
     im = caption(im, s.get("text", ""), fade(t, n), "pill" if "launcher" in s else s.get("small", ""))
     return im.tobytes()
 

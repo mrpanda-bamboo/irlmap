@@ -35,6 +35,8 @@ SKIRT = 25.0
 WMTS_RES = {20: 10.0, 21: 5.0, 22: 2.5, 23: 2.0, 24: 1.5}
 FOREST_H = 16.0            # canopy height added where the photo shows forest (the elevation tiles are bare ground)
 FOREST_FADE = (60.0, 250.0)   # ... faded in from the edge of the detailed terrain (it has 3D trees)
+SEAM_STEP = 16.0           # the difference to the detailed terrain is measured this often along its border ...
+SEAM_REACH = 600.0         # ... and runs out over this distance (cliffs: the coarse heights are tens of metres off)
 HAZE = (0.62, 0.68, 0.76)   # aerial perspective of the far ring: a touch of the sky colour ...
 HAZE_MIX, HAZE_DESAT = 0.10, 0.18   # ... blended in, and the saturation taken down (photos shot
                                      # straight down at noon look too vivid kilometres away)
@@ -191,9 +193,10 @@ def build(region, ground, log=print, gate=None) -> list[FarBlock]:
     tz = dem(bx, by)
     ok = np.isfinite(gz) & np.isfinite(tz)
     shift = float(np.median(gz[ok] - tz[ok])) if ok.any() else 0.0
+    seam = _seam(tiles, ground, dem, shift)
 
     def height(xs, ys):
-        z = dem(xs, ys) + shift
+        z = dem(xs, ys) + shift + seam(np.asarray(xs, float), np.asarray(ys, float))
         on = region.contains(xs, ys) | region.contains(xs - 0.01, ys - 0.01) | region.contains(xs - 0.01, ys) \
             | region.contains(xs, ys - 0.01)
         for k in np.flatnonzero(on):
@@ -233,6 +236,36 @@ def build(region, ground, log=print, gate=None) -> list[FarBlock]:
     log(f"Distant land: {sum(b.near for b in out)} near and {sum(not b.near for b in out)} far blocks "
         f"out to {FAR_RADIUS / 1000:.0f} km (height shift {shift:+.1f} m)")
     return out
+
+
+def _seam(tiles, ground, dem, shift):
+    """f(xs, ys) -> what to add to the coarse heights so that they run smoothly into the detailed terrain."""
+    pts = set()
+    n = int(TILE // SEAM_STEP)
+    for (i, j) in tiles:
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            if (i + di, j + dj) not in tiles:
+                for k in range(n + 1):
+                    a, b = k * SEAM_STEP, TILE * max(di + dj, 0)
+                    pts.add((i * TILE + (b if di else a), j * TILE + (a if di else b)))
+    q = np.array(sorted(pts), float).reshape(-1, 2)
+    d = np.array([_ground_edge(ground, x, y) for x, y in q], float) - (dem(q[:, 0], q[:, 1]) + shift)
+    q, d = q[np.isfinite(d)], d[np.isfinite(d)]
+
+    def add(xs, ys, chunk=4000):
+        out = np.zeros(len(xs))
+        if not len(q):
+            return out
+        near = np.flatnonzero((xs > q[:, 0].min() - SEAM_REACH) & (xs < q[:, 0].max() + SEAM_REACH)
+                              & (ys > q[:, 1].min() - SEAM_REACH) & (ys < q[:, 1].max() + SEAM_REACH))
+        for k in range(0, len(near), chunk):
+            at = near[k:k + chunk]
+            r2 = (xs[at, None] - q[None, :, 0]) ** 2 + (ys[at, None] - q[None, :, 1]) ** 2
+            w = 1.0 / (r2 + 4.0) ** 1.5
+            t = np.clip(1.0 - np.sqrt(r2.min(axis=1)) / SEAM_REACH, 0, 1)
+            out[at] = (w @ d) / w.sum(axis=1) * t * t * (3 - 2 * t)
+        return out
+    return add
 
 
 def forest_mask(img: Image.Image, x0, y0, size, xs, ys) -> np.ndarray:

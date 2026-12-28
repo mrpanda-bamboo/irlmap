@@ -11,7 +11,7 @@ Pick a road or a whole town on the map, press build, and drive it.
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-blue) ![Assetto Corsa](https://img.shields.io/badge/Assetto%20Corsa-CSP-red) ![License](https://img.shields.io/badge/license-MIT-green)
 
-<a href="https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4"><img src="docs/images/drive.webp" width="100%" alt="A car overtaking on the Hardbrücke in Zürich, the Rhine in Basel as a photo and in the game, and drives in Glarus and Bern, recorded in Assetto Corsa"></a>
+<a href="https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4"><img src="docs/images/drive.webp" width="100%" alt="A car overtaking on the Hardbrücke in Zürich, the Rhine in Basel as a photo and in the game, the Klausen Pass, a street in Bern, refuelling and rain, recorded in Assetto Corsa"></a>
 
 [Watch in full quality](https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4) (4K, 60 fps)
 
@@ -26,9 +26,9 @@ irlmap downloads open Swiss map data, builds the terrain, roads, bridges, houses
 | ![Map with a road selected](docs/images/create.jpg) | ![The Hardbrücke in Zürich](docs/images/zurich.jpg) |
 | ![Library with the finished track](docs/images/library.jpg) | ![The road from Glarus to Netstal](docs/images/country.jpg) |
 
-| Basel, Mittlere Brücke | Bern, Kornhausbrücke |
+| Basel, Mittlere Brücke | Klausen Pass |
 | --- | --- |
-| ![The Mittlere Brücke in Basel](docs/images/basel.jpg) | ![The Kornhausbrücke in Bern](docs/images/bern.jpg) |
+| ![The Mittlere Brücke in Basel](docs/images/basel.jpg) | ![The Klausen Pass](docs/images/pass.jpg) |
 
 ## What it builds
 

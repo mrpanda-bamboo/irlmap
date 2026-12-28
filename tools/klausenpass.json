@@ -1,0 +1,8 @@
+{
+ "title": "Klausenpass",
+ "mode": "route",
+ "center": null,
+ "size_m": 2048,
+ "waypoints": [[46.8720, 8.8250], [46.8690, 8.8560], [46.8937, 8.8920]],
+ "corridor_m": 250
+}
