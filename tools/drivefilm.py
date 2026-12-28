@@ -7,7 +7,7 @@ through the replay picture by picture (60 per second), so every frame is sharp a
 takes. scene.json: {"track", "car", "skin", "traffic", "time" (minutes), "weather", "scenes": {name: {
   "lane": 0, "at": [x, y], "kmh": 70, "drive": 14 (s), "skip": 3 (s before the film starts), "seconds": 8,
   "cars": [[lane, metres ahead of the start], [lane, x, y], ...], "pass": true (overtakes),
-  "cam": "chase" | "front" | "side" | "low" | "cockpit" | "fixed", "pos": [x, y, z], "look": [x, y, z], "fov": 50}}}
+  "cam": "chase" | "front" | "side" | "low" | "cockpit" | "hood" | "fixed", "pos": [x, y, z], "look": [x, y, z], "fov": 50}}}
 "still": only four pictures of the scene, to judge it first. Frames: %TEMP%/irlmap_film/<name>/f00000.jpg"""
 
 import json
@@ -115,7 +115,8 @@ local function camera()
   local from, to, up = nil, nil, vec3(0, 1, 0)
   if C.cam == 'front' then from, to = p + heading * 7.5 + s * 1.6 + up * 0.75, p + up * 0.55
   elseif C.cam == 'side' then from, to = p + s * 5.2 + heading * 1.6 + up * 0.7, p + up * 0.55 + heading * 0.4
-  elseif C.cam == 'cockpit' then from, to = car.driverEyesPosition and p + car.side * -car.driverEyesPosition.x + car.up * car.driverEyesPosition.y + l * car.driverEyesPosition.z, nil up = car.up
+  elseif C.cam == 'cockpit' then from, to = car.driverEyesPosition and p + car.side * car.driverEyesPosition.x + car.up * (car.driverEyesPosition.y + (C.eye_up or 0)) + l * (car.driverEyesPosition.z + (C.eye_on or 0)), nil up = car.up
+  elseif C.cam == 'hood' then from, to = p + l * (C.eye_on or 0.75) + car.up * (C.eye_up or 1.12), nil up = car.up
   elseif C.cam == 'low' then         -- beside the lane: beside = {metres ahead of the start, right, up}; aim = metres further on
     local w, i = 0, i0
     while w < C.beside[1] do w = w + lane[idx(i + 1)]:distance(lane[idx(i)]) i = i + 1 end
@@ -211,9 +212,19 @@ def main(scene_file, name, still=None):
     race, replay = ac.cfg_dir() / "race.ini", ac.cfg_dir() / "replay.ini"
     backup = race.read_bytes() if race.exists() else None
     old_replay = _set(replay, {"MAX_SIZE_MB": 600, "LEVEL": 4}) if replay.exists() else None
+    # no tyre smoke: it runs on in real time while a picture is made, and piles up into a white cloud
+    video, particles = ac.cfg_dir() / "video.ini", ac.cfg_dir() / "extension" / "particles_fx.ini"
+    smoke = re.search(r"(?m)^SMOKE=([^\s;]*)", video.read_text(encoding="utf-8", errors="ignore")) if video.exists() else None
+    old_particles = particles.read_bytes() if particles.exists() else None
     was_vr, proc = ac.vr_mode(), None
     skins = next(([s["id"] for s in q["skins"]] for q in ac.cars() if q["id"] == c["car"]), [""])
     try:
+        if smoke:
+            _set(video, {"SMOKE": 0})
+        if old_particles is not None:
+            particles.with_suffix(".ini.irlmap-backup").write_bytes(old_particles)
+        particles.parent.mkdir(parents=True, exist_ok=True)
+        particles.write_text("[BASIC]\nENABLED=0\n\n[SMOKE]\nENABLED=0\n", encoding="utf-8")
         proc = ac.launch(c["track"], c["car"], c.get("skin") or skins[0], keyboard=True, vr=False,
                          time_of_day_min=c.get("time", 14 * 60), weather=c.get("weather", "clear"), 
                          traffic=ac.traffic_cars(c.get("traffic", "normal"), c["track"], seed=c.get("seed", 7)),
@@ -235,6 +246,13 @@ def main(scene_file, name, still=None):
             race.write_bytes(backup)
         if old_replay is not None:
             replay.write_bytes(old_replay)
+        if smoke:
+            _set(video, {"SMOKE": smoke[1]})
+        if old_particles is not None:
+            particles.write_bytes(old_particles)
+            particles.with_suffix(".ini.irlmap-backup").unlink(missing_ok=True)
+        else:
+            particles.unlink(missing_ok=True)
         ac.set_input(False)
         if was_vr and was_vr != "off":
             ac.set_vr(was_vr)

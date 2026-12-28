@@ -11,9 +11,9 @@ Pick a road or a whole town on the map, press build, and drive it.
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-blue) ![Assetto Corsa](https://img.shields.io/badge/Assetto%20Corsa-CSP-red) ![License](https://img.shields.io/badge/license-MIT-green)
 
-<a href="https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4"><img src="docs/images/drive.webp" width="100%" alt="Flight over bridges in Zürich, Basel and Bern and along the road from Glarus to Netstal, recorded in Assetto Corsa"></a>
+<a href="https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4"><img src="docs/images/drive.webp" width="100%" alt="A car overtaking on the Hardbrücke in Zürich, the Rhine in Basel as a photo and in the game, and drives in Glarus and Bern, recorded in Assetto Corsa"></a>
 
-[Watch in full quality](https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4) (1440p, 60 fps)
+[Watch in full quality](https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4) (4K, 60 fps)
 
 [Install](#install) · [Use](#use) · [What it builds](#what-it-builds) · [Development](#development) · [Data and licences](#data-and-licences)
 
@@ -36,7 +36,8 @@ irlmap downloads open Swiss map data, builds the terrain, roads, bridges, houses
 - **Roads** from OpenStreetMap, with widths from the Swiss cadastral survey: camber, banked curves, junctions, roundabouts, bridges, tunnels and Swiss road markings.
 - **Buildings** from swissBUILDINGS3D and OpenStreetMap, with windows, doors and balconies.
 - **Roadside:** guard rails, delineators, sidewalks, signs, traffic lights, street lamps, bus and tram stops, parking, railways with overhead lines, water and trees.
-- **Driving:** ideal line (green: go, orange: corner ahead, red: brake), road traffic, start and finish arches, timer, speedometer, free camera and car reset.
+- **Driving:** ideal line (green: go, orange: corner ahead, red: brake), road traffic, start and finish arches, timer, speedometer with fuel level, free camera and car reset.
+- **Petrol stations:** stop in a green bay at the pumps and the tank is full after 15 seconds.
 - **Solid objects:** houses, walls, roofs and bridges are closed on every side, also underneath.
 - Every build checks its own roads for bumps, gaps, steps and anything standing in a lane.
 
@@ -112,6 +113,8 @@ The code is under the [MIT licence](LICENSE). Tracks you build contain data with
 - Land cover: official Swiss cadastral survey, through geodienste.ch (terms differ by canton)
 - Roads and objects: © OpenStreetMap contributors, ODbL
 - Distant terrain: Mapzen Terrain Tiles on AWS Open Data
+
+The photo of Basel in the film is by Norbert Aepli ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:2015-10-04_Basel_0211.JPG), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), cropped.
 
 Some road and rock textures are read from your own Assetto Corsa installation and end up in the finished track. They belong to Kunos Simulazioni, so **do not publish built tracks that contain them**.
 

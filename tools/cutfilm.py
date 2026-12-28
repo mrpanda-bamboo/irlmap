@@ -48,6 +48,13 @@ def fit(im, zoom=1.0, at=(0.5, 0.5)):
     return im.resize((W, H), Image.LANCZOS, box=(x0, y0, x0 + cw / zoom, y0 + ch / zoom), reducing_gap=2.0)
 
 
+def lift(im, g):
+    """Brighter shadows: gamma g on the dark half, the lights stay as they are."""
+    x = np.linspace(0, 1, 256)
+    t = (x ** g * (1 - x) + x * x) * 255
+    return im.point(list(np.rint(t).astype(int)) * 3)
+
+
 def caption(im, text, a, small="", x=170, y=1880, size=92):
     """Text at the bottom left on a soft shadow; a: 0..1 how far it is in."""
     if a <= 0 or not text:
@@ -60,6 +67,10 @@ def caption(im, text, a, small="", x=170, y=1880, size=92):
     lay.paste(Image.new("RGBA", im.size, (0, 0, 0, 255)), (0, 0), Image.fromarray(shade).resize(im.size))
     dx = (1 - ease(a)) * -60
     d = ImageDraw.Draw(lay)
+    if small == "pill":              # (over a bright map: white text on a dark plate)
+        small = ""
+        d.rounded_rectangle(((x + dx - 56) * U, (y - 112) * U, (x + dx + 56) * U + d.textlength(text, font=font(size)), (y + 50) * U),
+                            70 * U, fill=(18, 18, 20, int(235 * a)))
     d.text(((x + dx) * U, y * U), text, font=font(size), fill=(255, 255, 255, int(255 * a)), anchor="ls")
     if small:
         d.text(((x + dx) * U, (y + 80) * U), small, font=font(46, False), fill=(255, 255, 255, int(205 * a)), anchor="ls")
@@ -109,7 +120,11 @@ def split(photo, game, by, t, n):
     at = (0.30, 0.40)
     a, b = fit(picture(photo), z, at), fit(picture(game), z, at)
     f = t / n
-    x = 1.0 - 0.5 * ease(f / 0.22) if f < 0.22 else 0.5 - 0.42 * np.sin((f - 0.22) / 0.78 * 2 * np.pi) * ease((f - 0.22) * 8)
+    way = ((0.05, 1.0), (0.26, 0.5), (0.36, 0.5), (0.52, 0.04), (0.68, 0.04), (0.88, 0.5), (1.01, 0.5))   # (time, line)
+    x = 1.0
+    for (t0, x0), (t1, x1) in zip(way, way[1:]):
+        if f >= t0:
+            x = x0 + (x1 - x0) * ease((f - t0) / (t1 - t0))
     px = int(x * W)
     if px < W:
         a.paste(b.crop((px, 0, W, H)), (px, 0))
@@ -161,7 +176,8 @@ def frame(job):
         k = int(round((s.get("from", 0) + t) * FPS))
         z = s.get("zoom", [1, 1])
         im = fit(picture(str(FRAMES / s["scene"] / f"f{k:05d}.jpg")), z[0] + (z[1] - z[0]) * t / n)
-    im = caption(im, s.get("text", ""), fade(t, n), s.get("small", ""))
+        im = lift(im, s.get("lift", e.get("lift", 1.0)))
+    im = caption(im, s.get("text", ""), fade(t, n), "pill" if "launcher" in s else s.get("small", ""))
     return im.tobytes()
 
 
