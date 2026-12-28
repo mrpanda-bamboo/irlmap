@@ -96,6 +96,7 @@ class Scene:
     laps: list = field(default_factory=list)      # area tracks: city laps (citylap.Loop), the first is timed
     lanes: list = field(default_factory=list)     # traffic lanes [(name, ai bytes, lane dict)] (ailine.traffic_lanes)
     pumps: list = field(default_factory=list)     # fuel pumps (x, y, z) for refuelling (data/irlmap_fuel.json)
+    fuel_bays: list = field(default_factory=list)   # marked bays beside the pumps (x, y, z, dx, dy) (scene/fuelbays.py)
     water: object = None                          # river / lake surface mesh (scene/water.py)
     lines: list = field(default_factory=list)     # driven lines [(points, speed)] (scene/smooth.py)
     smooth: object = None                         # height changes of the last pass (scene/smooth.py)
@@ -389,6 +390,7 @@ def road_stage(region, route_ways, log, prog):
     validate.repair_profiles(roads, report)
     roads_mod.trim_loose_ends(roads, index, log)
     # roads side by side at two levels: both end at the line between them (retaining wall there)
+    roads_mod.settle_sides(roads, index, log)
     roads_mod.level_cuts(roads, log)
     signage_mod.mark_crossings(roads, index, data.nodes)      # (no line through a zebra)
     prog("roads", 0.8, "Roads: checking junctions and route")
@@ -729,6 +731,9 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
     ground = around + [ramps.triangles(m) for m in (paved.mesh, rail_bridges) if m is not None]
     closed.feet_down(chunks, np.concatenate([g for g in ground if len(g)]),
                      lambda q: validate.over_lane(roads, q, every), log)
+    if scene.water is not None:
+        closed.stand_in_water(chunks, np.concatenate([g for g in ground if len(g)]), ramps.triangles(scene.water), log,
+                              bridge=ramps.triangles(bridges))
     n_cut = overhead.clip_wires(roadside, np.concatenate([np.zeros((0, 3, 3))] + [
         ramps.triangles(m, lambda n: not n.startswith("irl_d_")) + [*off, 0.0] for m, off in chunks.values()]
         + [ramps.triangles(bridges), ramps.triangles(rail_bridges), ramps.triangles(rail_portals)]))
@@ -739,6 +744,21 @@ def build(req: BuildRequest, log=print, progress=None, control: Control | None =
         + [ramps.triangles(m) + [*off, 0.0] for m, off in chunks.values()]
     plugs.close(scene.skirts, np.concatenate([t for t in whole if len(t)]),
                 np.concatenate([around[0], ramps.triangles(paved.mesh)]), log)
+    from .scene import paint
+    not_paint = lambda n: not n.startswith(paint.PAINT)
+    if pumps and signs is not None:
+        from .scene import fuelbays
+        flat_t = np.concatenate([t for t in [ramps.triangles(m) for m in drawn.meshes] + [ramps.triangles(paved.mesh)]
+                                 + around[3:] if len(t)])
+        stand = np.concatenate([t for t in [ramps.triangles(m, not_paint) for m in (roadside, signs, bridges)]
+                                + [ramps.triangles(m) + [*off, 0.0] for m, off in chunks.values()] if len(t)])
+        bay_mesh, scene.fuel_bays = fuelbays.build(pumps, flat_t, stand, log)
+        signs.extend(bay_mesh)
+    report.paint_cut, report.paint_left = paint.clean([m for m in (signs, roadside) if m is not None], np.concatenate(
+        [t for t in [ramps.triangles(m) for m in drawn.meshes]
+         + [ramps.triangles(m, not_paint) for m in (paved.mesh, roadside, signs, bridges, rail_bridges, scene.skirts) if m is not None]
+         + around[3:] if len(t)]), log)
+    scene.checks = report.as_dict()
     return scene
 
 

@@ -4,10 +4,17 @@ VERSION is the app (launcher + generator code). GENERATOR is bumped whenever a r
 better track: tracks remember the generator that built them, and the library offers a rebuild for
 older ones."""
 
-VERSION = "2.19.0"
-GENERATOR = 33
+VERSION = "2.20.0"
+GENERATOR = 34
 
 CHANGELOG = [
+    {"version": "2.20.0", "generator": 34, "date": "2026-12-28", "title": "Petrol stations, level lanes, paint on the ground",
+     "items": ["Petrol stations: green bays at the pumps. Stop in one and the tank is full after 15 seconds, with a countdown",
+               "Fuel level in the speedometer, the timer window and at the pumps",
+               "Lanes side by side share one height; where they part, a low wall stands between them",
+               "Painted lines stay on the ground under a bridge",
+               "Every build checks lane steps and painted lines; a track with such a fault is reported",
+               "Small buildings beside a bridge or over a river stand on a stone base"]},
     {"version": "2.19.0", "generator": 33, "date": "2026-12-27", "title": "Tram stops, one deck per bridge, smooth lane lines",
      "items": ["Tram stops: platforms with a white line, shelter and sign, under their surveyed roofs",
                "Bridges: carriageways, tram tracks and what lies between them are one deck; ramps join it without a step",

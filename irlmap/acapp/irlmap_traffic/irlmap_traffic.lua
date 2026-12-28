@@ -71,6 +71,7 @@ local LN = appCfg.traffic and io.fileExists(lanesFile) and JSON.parse(io.load(la
 local LIVE = ac.getFolder(ac.FolderID.ACApps) .. '/lua/irlmap_traffic/live.json'
 if io.fileExists(LIVE) then io.deleteFile(LIVE) end
 local active, liveT = nil, 0
+local sceneId
 local PARK_MIN = 900     -- m from the player for a parked car
 
 local FAR = 800          -- m from the player: the car comes back nearer
@@ -476,6 +477,13 @@ local function updateCars(dt)
     if io.fileExists(LIVE) then
       local ok, d = pcall(JSON.parse, io.load(LIVE))
       if ok and type(d) == 'table' and tonumber(d.active) then active = tonumber(d.active) end
+      -- a test or film puts cars at given places, once per id: {scene = {id, cars = {{lane, s}, ...}}}
+      if ok and type(d) == 'table' and d.scene and d.scene.id ~= sceneId then
+        sceneId = d.scene.id
+        for k, q in ipairs(d.scene.cars) do
+          if cars[k] and lanes[q[1]] then cars[k].lane = q[1] place(k, cars[k], q[2] % lanes[q[1]].len) end
+        end
+      end
     end
   end
   local rank = 0

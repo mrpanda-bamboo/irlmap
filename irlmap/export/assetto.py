@@ -711,6 +711,12 @@ def _roadside_materials(w, ids):
     w.texture("fs_light.dds", dds.encode_dxt1(Image.new("RGB", (8, 8), (240, 240, 236))))
     ids["fs_light"] = w.material(_mat("fs_light", "ksPerPixel", {"txDiffuse": "fs_light.dds"},
                                       ksAmbient=0.32, ksDiffuse=0.30, ksEmissive=(0.6, 0.6, 0.58)))
+    from ..scene import fuelbays
+    w.texture("fs_bay.dds", dds.encode_bgra(fuelbays.texture()))     # marked bay beside a pump (glow: irlmap_hud)
+    bay = _mat("fs_bay", "ksPerPixel", {"txDiffuse": "fs_bay.dds"}, ksAmbient=0.35, ksDiffuse=0.35, ksSpecular=0.0,
+               ksEmissive=(0.05, 0.35, 0.12))
+    bay.blend, bay.depth_mode = 1, 1
+    ids["fs_bay"] = w.material(bay)
     w.texture("rs_verge.dds", dds.encode_bgra(tex.verge_texture(kunos.neutral_detail("Grass19.dds")), alpha_ref=128))
     ids["rs_verge"] = w.material(_mat("rs_verge", "ksPerPixelAT", {"txDiffuse": "rs_verge.dds"}, alpha_tested=True,
                                       ksAmbient=0.26, ksDiffuse=0.22, ksAlphaRef=0.5, ksSpecular=0.02))
@@ -1407,7 +1413,10 @@ def export(scene, track_dir: Path, progress=None, log=print) -> Path:
     if pumps:    # refuel spots for the HUD app (AC coordinates)
         ac_p = to_ac(np.asarray(pumps, dtype=np.float64))
         (track_dir / "data" / "irlmap_fuel.json").write_text(
-            json.dumps({"pumps": [[round(float(v), 2) for v in p] for p in ac_p]}), encoding="utf-8")
+            json.dumps({"pumps": [[round(float(v), 2) for v in p] for p in ac_p],
+                        "bays": [{"p": [round(float(v), 2) for v in to_ac(np.array([b[:3]], float))[0]],
+                                  "d": [round(float(b[3]), 4), round(-float(b[4]), 4)]}
+                                 for b in getattr(scene, "fuel_bays", [])]}), encoding="utf-8")
     if getattr(scene, "traffic", None) and scene.traffic.get("junctions"):
         (track_dir / "data" / "irlmap_traffic.json").write_text(json.dumps(scene.traffic), encoding="utf-8")
     ai = getattr(scene, "ai", None) or ailine.build(scene.roads, scene.route)

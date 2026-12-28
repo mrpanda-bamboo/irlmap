@@ -9,7 +9,7 @@
 --   incident (or 4 s back without one) onto the road line, pointing along the course, in gear, already rolling.
 --   Automatic reset (on unless config.auto_reset is false): only after a real crash, a rollover or when stuck far
 --   off the road (details at 'car history + reset').
--- * Refuel: stand still next to a pump (data/irlmap_fuel.json) for 2 s, then wait 15 s.
+-- * Refuel: drive into a green bay beside the pumps (data/irlmap_fuel.json) and stop; full after 15 s.
 -- * Distance: metres driven per track are added to stats.json next to this script every 30 s.
 
 local K = ac.KeyIndex
@@ -397,47 +397,84 @@ local pumps = {}
 if fuelData and type(fuelData.pumps) == 'table' then
   for _, p in ipairs(fuelData.pumps) do pumps[#pumps + 1] = v3(p) end
 end
-local REFUEL_R, REFUEL_WAIT, REFUEL_TIME = 6, 2, 15
-local fuel = { still = 0, t = nil, from = 0 }
+-- the marked bays beside the pumps (green, painted on the track); tracks built before them: anywhere near a pump
+local bays = {}
+if fuelData and type(fuelData.bays) == 'table' then
+  for _, b in ipairs(fuelData.bays) do bays[#bays + 1] = { p = v3(b.p), d = flat(b.d) } end
+end
+local REFUEL_R, REFUEL_WAIT, REFUEL_TIME = 6, 0.7, 15
+local BAY_W, BAY_L, NEAR = 1.5, 3.0, 45
+local fuel = { still = 0, t = nil, from = 0, inBay = nil, near = nil, done = false, glow = 0, step = 0 }
+local bayMeshes = #bays > 0 and ac.findMeshes('material:fs_bay') or nil
 
-local function nearPump()
-  local p = car.position
-  for _, q in ipairs(pumps) do
-    local dx, dz = p.x - q.x, p.z - q.z
-    if dx * dx + dz * dz < REFUEL_R * REFUEL_R and math.abs(p.y - q.y) < 4 then return true end
+-- the bay the car stands in, and the distance to the nearest one
+local function findBay()
+  local p, inside, near = car.position, nil, nil
+  for _, b in ipairs(bays) do
+    local rel = p - b.p
+    if math.abs(rel.y) < 3 then
+      local along = rel.x * b.d.x + rel.z * b.d.z
+      local across = rel.x * b.d.z - rel.z * b.d.x
+      local dist = math.sqrt(along * along + across * across)
+      if not near or dist < near then near = dist end
+      if math.abs(along) < BAY_L and math.abs(across) < BAY_W then inside = b end
+    end
   end
-  return false
+  if #bays == 0 then
+    for _, q in ipairs(pumps) do
+      local dx, dz = p.x - q.x, p.z - q.z
+      local dist = math.sqrt(dx * dx + dz * dz)
+      if math.abs(p.y - q.y) < 4 then
+        if not near or dist < near then near = dist end
+        if dist < REFUEL_R then inside = q end
+      end
+    end
+  end
+  return inside, near
 end
 
 local function updateFuel(dt)
-  if not refuelOn or #pumps == 0 or ac.getSim().fuelConsumptionRate <= 0 or car.maxFuel <= 0 then return end
-  local still = car.speedKmh < 1.0 and nearPump()
+  fuel.inBay, fuel.near = nil, nil
+  if not refuelOn or #pumps == 0 or car.maxFuel <= 0 then fuel.t = nil return end
+  fuel.inBay, fuel.near = findBay()
+  if bayMeshes and fuel.near and fuel.near < 250 then      -- (the bays pulse; steady while the tank fills)
+    fuel.glow = fuel.glow + dt
+    local g = fuel.t and 1.6 or (0.5 + 0.5 * math.sin(fuel.glow * 3.5)) * 0.9 + 0.15
+    bayMeshes:setMaterialProperty('ksEmissive', rgb(0.10 * g, 0.75 * g, 0.28 * g))
+  end
+  if not fuel.inBay then fuel.done = false end
   if fuel.t then
-    if car.speedKmh > 2 then
+    if car.speedKmh > 2 or not fuel.inBay then
       fuel.t, fuel.still = nil, 0
-      say('Refuelling cancelled', nil, 2)
+      say('Refuelling stopped', string.format('%.0f of %.0f l', car.fuel, car.maxFuel), 2)
+      log('refuel stopped', car.fuel)
       return
     end
     fuel.t = fuel.t + dt
+    fuel.step = fuel.step + dt
+    if fuel.step > 0.25 or fuel.t >= REFUEL_TIME then      -- the level climbs with the timer
+      fuel.step = 0
+      physics.setCarFuel(0, math.min(fuel.from + (car.maxFuel - fuel.from) * fuel.t / REFUEL_TIME, car.maxFuel))
+    end
     if fuel.t >= REFUEL_TIME then
-      if physics.allowed() then
-        physics.setCarFuel(0, car.maxFuel)
-        say('Tank full', string.format('%.0f l', car.maxFuel), 3)
-        log('refuelled', fuel.from, '->', car.maxFuel)
-      else
-        say('Refuelling not available', 'This session does not let apps change the fuel.', 3)
-      end
-      fuel.t, fuel.still = nil, -1e9       -- not again until the car has moved away
+      say('Tank full', string.format('%.0f l', car.maxFuel), 3)
+      log('refuelled', fuel.from, '->', car.maxFuel)
+      fuel.t, fuel.still, fuel.done = nil, 0, true         -- not again until the car has left the bay
     end
     return
   end
-  if still then
+  if fuel.inBay and car.speedKmh < 1.0 and not fuel.done and car.fuel < car.maxFuel - 0.5 then
     fuel.still = fuel.still + dt
-    if fuel.still >= REFUEL_WAIT and car.fuel < car.maxFuel - 0.5 then
-      fuel.t, fuel.from = 0, car.fuel
-      log('refuel start', car.fuel)
+    if fuel.still >= REFUEL_WAIT then
+      if physics.allowed() then
+        fuel.t, fuel.from, fuel.step = 0, car.fuel, 0
+        log('refuel start', car.fuel)
+      else
+        fuel.done = true
+        say('Refuelling not available', 'This session does not let apps change the fuel.', 3)
+      end
     end
-  elseif car.speedKmh > 3 then
+  else
     fuel.still = 0
   end
 end
@@ -574,14 +611,23 @@ function script.fullscreenUI()
   local s = math.max(size.y / 1080, 1)      -- the same size on a 4K screen as on a 1080p one
   local cx = size.x / 2
   ui.pushDWriteFont('Segoe UI;Weight=SemiBold')
-  if fuel.t then
-    local w, h, y = 420 * s, 54 * s, size.y * 0.72
-    local k = math.min(fuel.t / REFUEL_TIME, 1)
-    ui.drawRectFilled(vec2(cx - w / 2, y), vec2(cx + w / 2, y + h), rgbm(0, 0, 0, 0.55), 10 * s)
-    ui.drawRectFilled(vec2(cx - w / 2 + 8 * s, y + h - 14 * s), vec2(cx - w / 2 + 8 * s + (w - 16 * s) * k, y + h - 8 * s),
-      rgbm(0.2, 0.85, 0.4, 1), 3 * s)
-    ui.dwriteDrawText(string.format('Refuelling  %d %%  ·  move off to cancel', math.floor(k * 100)), 17 * s,
-      vec2(cx - w / 2 + 14 * s, y + 8 * s), WHITE)
+  if fuel.t or (fuel.near and fuel.near < NEAR and car.speedKmh < 60) then
+    local w, h, y = 440 * s, 92 * s, size.y * 0.70
+    local x0, x1 = cx - w / 2, cx + w / 2
+    local full = car.fuel >= car.maxFuel - 0.5
+    local left = fuel.t and math.max(math.ceil(REFUEL_TIME - fuel.t), 0)
+    local title = fuel.t and 'Refuelling' or (full and 'Tank is full' or (fuel.inBay and 'Stop here to refuel' or 'Petrol station'))
+    local sub = fuel.t and 'Move off to stop' or (full and 'Drive on when you are ready'
+      or (fuel.inBay and '' or string.format(#bays > 0 and 'Drive into a green bay  ·  %.0f m' or 'Stop next to a pump  ·  %.0f m', fuel.near)))
+    ui.drawRectFilled(vec2(x0, y), vec2(x1, y + h), rgbm(0.04, 0.045, 0.05, 0.72), 12 * s)
+    ui.dwriteDrawText(title, 21 * s, vec2(x0 + 18 * s, y + 10 * s), WHITE)
+    ui.dwriteDrawText(sub, 14 * s, vec2(x0 + 18 * s, y + 39 * s), DIM)
+    local big = left and string.format('%d s', left) or string.format('%.0f l', car.fuel)
+    local m = ui.measureDWriteText(big, 32 * s)
+    ui.dwriteDrawText(big, 32 * s, vec2(x1 - 18 * s - m.x, y + 11 * s), fuel.t and GREEN or WHITE)
+    local a0, a1, by = x0 + 18 * s, x1 - 18 * s, y + h - 22 * s
+    ui.drawRectFilled(vec2(a0, by), vec2(a1, by + 8 * s), rgbm(1, 1, 1, 0.15), 4 * s)
+    ui.drawRectFilled(vec2(a0, by), vec2(a0 + (a1 - a0) * math.min(car.fuel / car.maxFuel, 1), by + 8 * s), GREEN, 4 * s)
   end
   if banner.text and clock < banner.until_ then
     local a = math.min(1, (banner.until_ - clock) * 2)
@@ -620,6 +666,10 @@ function windowMain()
   if ui.button('Settings') then
     local w = ac.accessAppWindow('IMGUI_LUA_irlmap Settings_main')
     if w and w:valid() then w:setVisible(not w:visible()) end
+  end
+  if car.maxFuel > 0 then
+    local low = car.fuel < car.maxFuel * 0.12
+    ui.dwriteText(string.format('Fuel  %.0f / %.0f l', car.fuel, car.maxFuel), 14, low and RED or DIM)
   end
   ui.dwriteText('Stopwatch  ' .. fmt(watch.t), 16, watch.running and WHITE or DIM)
   ui.dwriteText(string.format('%s start/stop · %s reset · %s reset car', keyName(keys.watch), keyName(keys.watch_reset),

@@ -47,6 +47,9 @@ class Report:
     walls_left: int = 0       # ... still there after the cut (must be 0)
     level_cliffs: int = 0     # points where a carriageway lies 1 m or more under another one, no wall between
     low_clearance: int = 0    # crossings under a bridge deck with less than roads.CLEAR headroom
+    paint_cut: int = 0        # painted triangles standing up or hanging in the air, taken out (scene/paint.py)
+    paint_left: int = 0       # ... still there (must be 0)
+    lane_steps: int = 0       # places where two lanes side by side meet in a step without a wall (roads.side_steps)
     min_headroom: float | None = None   # smallest headroom over a road crossing under a deck (m)
     notes: list = field(default_factory=list)
     spots: list = field(default_factory=list)      # [kind, x, y, road, OSM way, size in m]: where the checks failed
@@ -55,7 +58,8 @@ class Report:
     def ok(self) -> bool:
         return (self.kinks_left == 0 and self.ground_left == 0 and self.junction_steps == 0
                 and self.route_gaps == 0 and self.covered == 0
-                and self.level_cliffs == 0 and self.low_clearance == 0 and self.walls_left == 0)
+                and self.level_cliffs == 0 and self.low_clearance == 0 and self.walls_left == 0
+                and self.paint_left == 0 and self.lane_steps == 0)
 
     def as_dict(self) -> dict:
         d = asdict(self)
@@ -315,10 +319,14 @@ def check_overlaps(roads, index, rep: Report, tol=0.05):
         if not len(idx):
             continue
         xy, z = R.section(roads, index, ri, idx, unit)
-        zo = R.owner_surface(roads, index, ri, xy.reshape(-1, 2)) + 0.01
+        zo = R.owner_surface(roads, index, ri, xy.reshape(-1, 2), skip=R._parted(r, idx, 3)) + 0.01
         dz = z.ravel() - zo
         rep.overlap_steps += int(((dz > tol) & (dz < R.WARP_MAX)).sum())
     check_levels(roads, rep)
+    for x, y, step, ri, _, n in R.side_steps(roads):
+        if step > 0.2 and n >= 8:
+            rep.lane_steps += 1
+            _spot(rep, "lane step", (x, y), roads[ri], step)
 
 
 def check_levels(roads, rep: Report):
@@ -382,7 +390,12 @@ def check_cover(roads, index, rep: Report):
             continue
         for part in mesh.parts.values():
             p = np.asarray(part.positions)
-            zo = R.owner_surface(roads, index, ri, p[:, :2], margin=0.0)
+            skip = None
+            if r.cut is not None and np.isfinite(r.cut).any():       # (a wall parts the two there)
+                near = np.concatenate([np.linalg.norm(q[:, None] - r.pts[None], axis=2).argmin(axis=1)
+                                       for q in np.array_split(p[:, :2], len(p) // 4000 + 1)])
+                skip = R._parted(r, near, 1)
+            zo = R.owner_surface(roads, index, ri, p[:, :2], margin=0.0, skip=skip)
             dz = p[:, 2] - zo
             over = ~np.isnan(zo) & (dz > 1e-3) & (dz < R.WARP_MAX)
             rep.covered += int(over.sum())

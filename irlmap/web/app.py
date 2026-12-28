@@ -41,7 +41,7 @@ DEFAULTS = {
     "app_keys": {"freecam": 0x46, "watch": 0x54, "watch_reset": 0x59, "reset_car": 0x52},
     "ac_path": "",
     "hud": {"speedo": {"enabled": True, "style": "dial", "scale": 1.0, "opacity": 0.85, "rpm": True,
-                       "shift_light": True, "gear": True},
+                       "shift_light": True, "gear": True, "fuel": True},
             "timer": {"auto_open": True, "auto_reset": True, "refuel": True}},
 }
 LOOKS = ("classic", "telemetry", "glass")   # launcher looks: current, 4b Telemetry, 5b Liquid Glass
@@ -529,6 +529,13 @@ def api_launch():
     except (OSError, ValueError, TypeError) as exc:
         applog.log.warning("No traffic: %s", exc)
         traffic = []
+    if s["hud"]["timer"].get("refuel", True) and not s.get("fuel_use_once"):
+        # petrol stations are of no use while AC burns no fuel: switched on once, the user's own choice from then on
+        try:
+            gamecfg.write({"fuel": True})
+            _save_settings(fuel_use_once=True)
+        except (OSError, KeyError) as exc:
+            applog.log.warning("fuel use not switched on: %s", exc)
     ac.remove_test_apps()
     if not ac.ensure_steam():
         return jsonify({"ok": False, "error": "Steam is not signed in (it is starting, restarting or offline). "

@@ -340,3 +340,121 @@ def feet_down(chunks, ground, road_at, log=print) -> int:
     if done:
         log(f"Buildings: {metres:.0f} m of house walls ended above the ground and were carried down to it")
     return done
+
+
+STAND_MIN, STAND_MAX = 0.6, 14.0     # m between the foot of a small building and the water under it
+STAND_AREA = 250.0                   # m2: a larger one is a house whose base the survey models
+PIER_REACH = 8.0       # a bridge this near: the building stands on the head of its pier
+
+
+def _hull(p):
+    """Convex hull of the points (n, 2), counter-clockwise."""
+    p = np.unique(np.round(p, 3), axis=0)
+    if len(p) < 3:
+        return p
+    out = []
+    for q in (p, p[::-1]):
+        h = []
+        for v in q:
+            while len(h) > 1 and (h[-1][0] - h[-2][0]) * (v[1] - h[-2][1]) - (h[-1][1] - h[-2][1]) * (v[0] - h[-2][0]) <= 0:
+                h.pop()
+            h.append(v)
+        out += h[:-1]
+    return np.array(out)
+
+
+def _pieces(K):
+    """Connected pieces of triangles; K (n, 3): vertex numbers. -> piece number per triangle."""
+    lab = np.arange(K.max() + 1)
+    while True:
+        m = lab[K].min(axis=1)
+        new = lab.copy()
+        for j in range(3):
+            np.minimum.at(new, K[:, j], m)
+        new = new[new]
+        if (new == lab).all():
+            return lab[K[:, 0]]
+        lab = new
+
+
+def stand_in_water(chunks, ground, water, log=print, bridge=None) -> int:
+    """A chapel on the pier of a bridge, a fishing hut on the bank: the survey models them from their floor up, and
+    they hung in the air over the river (user feedback). They get a stone base down into the river bed.
+    A small one beside a bridge stands on the head of its pier. chunks as in feet_down; ground / water / bridge: triangles."""
+    from .. import native
+    if native.lib is None or not len(water):
+        return 0
+    base = np.r_[water[0, 0, :2], 0.0]
+    whole, flags, parts = [water, np.asarray(ground, float)], [np.full(len(water), 2), np.full(len(ground), 1)], []
+    lo, hi = water[..., :2].min(axis=(0, 1)) - 20, water[..., :2].max(axis=(0, 1)) + 20
+    for mesh, off in chunks.values():
+        for mat, part in mesh.parts.items():
+            if len(part.indices) and mat.startswith(("irl_wall", "irl_plinth", "irl_roof")):
+                T = (np.asarray(part.positions, float) + [*off, 0.0])[np.asarray(part.indices, int).reshape(-1, 3)]
+                c = T[:, 0, :2]
+                T = T[((c > lo) & (c < hi)).all(axis=1)]
+                whole.append(T)
+                flags.append(np.full(len(T), 1))
+                if len(T) and not mat.startswith("irl_roof"):
+                    parts.append((mesh, off, T))
+    if bridge is not None and len(bridge):
+        whole.append(np.asarray(bridge, float))
+        flags.append(np.full(len(bridge), 4))
+    bvh = native.Bvh((np.concatenate(whole) - base).astype(np.float32), np.concatenate(flags).astype(np.uint8))
+    done, seen = 0, []
+    for mesh, off, T in parts:
+        _, K = np.unique(np.round(T.reshape(-1, 3) * 20).astype(np.int64), axis=0, return_inverse=True)
+        lab = _pieces(K.reshape(-1, 3))
+        for u in np.unique(lab):
+            V = T[lab == u].reshape(-1, 3)
+            z0 = V[:, 2].min()
+            foot = _hull(V[V[:, 2] < z0 + 0.4, :2])
+            if len(foot) < 3 or np.ptp(V[:, 2]) < 1.0:
+                continue
+            mid = foot.mean(axis=0)
+            size = np.ptp(foot, axis=0).prod()
+            if not 1.0 < size < STAND_AREA or any(np.hypot(*(mid - m)) < 1.0 for m in seen):
+                continue
+            q = np.concatenate([foot + (mid - foot) * 0.06, mid[None]])
+            q = np.column_stack([q, np.full(len(q), z0 - 0.05)]) - base
+            t, i, _ = bvh.cast(q, (0, 0, -1), STAND_MAX, want=3)
+            gap = np.where(i >= 0, t, np.inf)
+            wet = (i >= 0) & (i < len(water))
+            if not wet.any() or gap.min() < STAND_MIN or not np.isfinite(gap).all():
+                continue
+            low = z0 - gap.max() - 1.5
+            # a bridge right beside it: the base is the head of its pier and joins it
+            a = np.arange(48) * np.pi / 24
+            rays = np.column_stack([np.cos(a), np.sin(a), np.zeros(48)])
+            t, i, _ = bvh.cast(np.repeat([[*mid, z0 - 0.8] - base], 48, axis=0), rays, np.sqrt(size) / 2 + PIER_REACH, want=4)
+            if (i >= 0).any() and size < 60.0:
+                k = int(np.where(i >= 0, t, np.inf).argmin())
+                reach = foot @ rays[k, :2]
+                push = max(float(t[k] - (reach.max() - mid @ rays[k, :2])) + 0.4, 0.0)
+                foot = _hull(np.concatenate([foot, foot + rays[k, :2] * push]))
+            part = mesh.part("irl_plinth")
+            s = 0.0
+            for a, b in zip(foot, np.roll(foot, -1, axis=0)):
+                L = float(np.hypot(*(b - a)))
+                if L < 0.02:
+                    continue
+                n = (float((b - a)[1] / L), float(-(b - a)[0] / L), 0.0)
+                k = len(part.positions)
+                a_, b_ = a - off, b - off
+                part.positions = list(part.positions) + [(*a_, low), (*b_, low), (*b_, z0 + 0.05), (*a_, z0 + 0.05)]
+                part.normals = list(part.normals) + [n] * 4
+                part.uvs = list(part.uvs) + [(s / 3, low / 3), ((s + L) / 3, low / 3), ((s + L) / 3, z0 / 3), (s / 3, z0 / 3)]
+                part.indices = [tuple(int(v) for v in x) for x in np.asarray(part.indices, int).reshape(-1, 3)] \
+                    + [(k, k + 1, k + 2), (k, k + 2, k + 3)]
+                s += L
+            k = len(part.positions)                      # its top, around the building
+            part.positions = list(part.positions) + [(*(p - off), z0 + 0.05) for p in foot]
+            part.normals = list(part.normals) + [(0.0, 0.0, 1.0)] * len(foot)
+            part.uvs = list(part.uvs) + [(float(p[0]) / 3, float(p[1]) / 3) for p in foot]
+            part.indices = list(part.indices) + [(k, k + j, k + j + 1) for j in range(1, len(foot) - 1)]
+            seen.append(mid)
+            done += 1
+    if done:
+        log(f"Buildings: {done} standing over water got a base down to the river bed "
+            f"(first at {np.round(seen[0], 1).tolist()})")
+    return done

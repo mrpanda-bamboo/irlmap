@@ -1,5 +1,5 @@
 // Headless UI test driver for the launcher (Chrome DevTools Protocol, no extra packages).
-// node tools/cdp.mjs steps.json  — steps: [{nav:url}|{size:[w,h]}|{eval:"js"}|{wait:ms}|{shot:"file.png"}|{until:"js", timeout:ms}]
+// node tools/cdp.mjs steps.json  — steps: [{nav:url}|{size:[w,h,scale]}|{eval:"js"}|{wait:ms}|{shot:"file.png"}|{until:"js", timeout:ms}]
 // Screenshots go to cache/shots/ (or $IRLMAP_SHOTS).
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -29,7 +29,7 @@ try {
   for (const s of steps) {
     if (s.nav) { await send("Page.navigate", { url: s.nav }); await sleep(s.wait || 2500); }
     else if (s.eval) { const v = await evaljs(s.eval); if (v !== undefined) console.log("eval:", typeof v === "string" ? v : JSON.stringify(v)); }
-    else if (s.size) { await send("Emulation.setDeviceMetricsOverride", { width: s.size[0], height: s.size[1], deviceScaleFactor: 1, mobile: false }); await sleep(400); }
+    else if (s.size) { await send("Emulation.setDeviceMetricsOverride", { width: s.size[0], height: s.size[1], deviceScaleFactor: s.size[2] || 1, mobile: false }); await sleep(400); }
     else if (s.wait) await sleep(s.wait);
     else if (s.until) { const t0 = Date.now(); while (Date.now() - t0 < (s.timeout || 30000)) { if (await evaljs(s.until)) break; await sleep(500); } console.log("until", s.until.slice(0, 50), Date.now() - t0, "ms"); }
     else if (s.shot) { const r = await send("Page.captureScreenshot", { format: "png" }); writeFileSync(join(dir, s.shot), Buffer.from(r.result.data, "base64")); console.log("shot", s.shot); }

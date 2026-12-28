@@ -20,7 +20,7 @@ from trackray import DRIVE, ROAD, SEEN, WALL, Track  # noqa: E402
 STEEP = 0.14           # slope of a rail nobody would believe (trams climb 0.08)
 TWIST = 0.5            # cross tilt of a rail strip that looks torn
 COST = {"rail steep": 1.0, "rail ends": 0.4, "on rails": 1.0, "mast on rails": 1.0, "pole in lane": 1.5, "wire through": 0.7,
-        "loose block": 0.7}
+        "loose block": 0.7, "paint stands up": 5.0, "paint in the air": 5.0, "lane step": 5.0}
 
 
 def group(p, gap=8.0):
@@ -57,6 +57,57 @@ def parts(tri_v):
         lab = new
 
 
+def paint_faults(T: Track) -> dict:
+    """Painted lines that climb from one level to another or hang in the air (the measure of the build, scene/paint.py)."""
+    from irlmap.scene import paint
+    of = np.array([T.mats[m[2]][0].name for m in T.mesh])
+    k = np.flatnonzero(np.char.startswith(of, paint.PAINT[0])[T.of] | np.char.startswith(of, paint.PAINT[1])[T.of])
+    if not len(k):
+        return {}
+    V = T.pos[T.idx[k]].astype(float)
+    steep, _ = paint.faults(V)
+    c = V.mean(axis=1)
+    z, _ = T.down(c, above=0.05, reach=60.0, want=DRIVE)
+    hang = ~(c[:, 2] - z < paint.HANG)
+    return {"paint stands up": c[steep], "paint in the air": c[hang & ~steep]}
+
+
+def lane_steps(T: Track, cell=0.4, low=0.22, high=1.4) -> np.ndarray:
+    """Steps between two carriageways side by side without a wall between them (a street had half a metre between
+    its lanes, user feedback). Heights on a grid seen from above."""
+    car = np.array([n[:6] == "1ROAD_" and (n[6:7].isdigit() or n[6:7] == "m" and n[7:8] in "-0123456789") for n in
+                    (m[0] for m in T.mesh)])
+    q = T.pos[T.idx[car[T.of]]]
+    if not len(q):
+        return np.zeros((0, 3))
+    lo, hi = q[..., :2].min(axis=(0, 1)), q[..., :2].max(axis=(0, 1))
+    out = []
+    xs = np.arange(lo[0], hi[0], cell)
+    for y0 in np.arange(lo[1], hi[1], 200.0):
+        X, Y = np.meshgrid(xs, np.arange(y0, y0 + 201.0, cell))
+        t, i, _ = T.cast(np.c_[X.ravel(), Y.ravel(), np.full(X.size, 3000.0)], (0, 0, -1), 3000.0, ROAD)
+        z = np.where(i >= 0, 3000.0 - t, np.nan).reshape(X.shape)
+        k = ((i >= 0) & car[T.of[np.maximum(i, 0)]]).reshape(X.shape)
+        for ax in (0, 1):
+            dz = np.roll(z, -2, ax) - z
+            before = np.nan_to_num(np.abs(np.roll(z, 1, ax) - np.roll(z, 2, ax))) * 2
+            g = np.argwhere(k & np.roll(k, -2, ax) & (np.abs(dz) - before > low) & (np.abs(dz) < high))
+            g = g[(g[:, ax] < X.shape[ax] - 3) & (g[:, ax] > 2)]
+            r, s = g.T
+            far = (r + 2, s) if ax == 0 else (r, s + 2)
+            a = np.c_[X[r, s], Y[r, s], np.maximum(z[r, s], z[far]) + 0.06]
+            b = np.c_[X[far], Y[far], a[:, 2]]
+            if len(a):
+                a, b = a - (b - a) * 0.6, b + (b - a) * 0.6    # (not from inside the wall)
+                shut = np.zeros(len(a), bool)            # a wall or a railing on it stands between the two
+                for h in (0.0, 0.25, 0.55, 0.85):
+                    _, w, _ = T.cast(a + [0, 0, h], b - a, 1.0, WALL | SEEN)
+                    shut |= (w >= 0) & ((T.flag[np.maximum(w, 0)] & ROAD) == 0)
+                out.append((a + (b - a) * 0.5)[~shut])
+    h = np.concatenate(out) if out else np.zeros((0, 3))
+    return np.array([p for p, n in group(h, 3.0) if n > 3]).reshape(-1, 3)
+
+
 def check(T: Track) -> dict:
     names = np.array([m[0] for m in T.mesh])
     of = names[T.of]
@@ -71,7 +122,7 @@ def check(T: Track) -> dict:
     cells = np.unique(np.floor(V[has("1GROUND_t")].mean(axis=1)[:, :2] / 32.0).astype(int), axis=0)
     cells = {tuple(q) for q in cells.tolist()}
     goes_on = lambda p, d: np.array([tuple(q) in cells for q in np.floor((p[:, :2] + d[:, :2] * 16.0) / 32.0).astype(int).tolist()], bool)
-    out = {}
+    out = {**paint_faults(T), "lane step": lane_steps(T)}
     tram, head = has("rltram"), has("rlhead") & (nz > 0.5)
     rail = tram | head
     # the climb along the rail (longest edge); a strip 7 cm wide on cambered asphalt is no climb, only a real twist counts

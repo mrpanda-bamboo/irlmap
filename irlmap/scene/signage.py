@@ -1005,7 +1005,7 @@ class _Level:
     def __init__(self, surf, r):
         self.surf, self.r = surf, r
 
-    def height(self, pts):
+    def height(self, pts, near=None):
         pts = np.atleast_2d(np.asarray(pts, float))
         i = np.hypot(pts[:, None, 0] - self.r.pts[None, :, 0], pts[:, None, 1] - self.r.pts[None, :, 1]).argmin(axis=1)
         z = self.surf.height(pts, near=self.r.z[i])
@@ -1188,8 +1188,19 @@ BAY_W, BAY_L = 2.0, 6.0                       # parallel parking along the kerb
 LINE_W = 0.12
 
 
+PAINT_STEEP = 0.35      # no painted line climbs more than this: it would stand up from one level to another
+
+
+def _one_level(pts, z):
+    """Do the heights z at pts belong to one surface (no climb between neighbours that no road has)?"""
+    d = np.linalg.norm(pts[:, None] - pts[None], axis=2)
+    return bool((np.abs(z[:, None] - z[None]) <= PAINT_STEEP * d + 0.03).all())
+
+
 def _line(mesh, mat, surf, a, b, w=LINE_W):
-    """A painted line a -> b laid on the triangles of surf (a TriSurface/DrawnSurface)."""
+    """A painted line a -> b laid on the triangles of surf (a TriSurface/DrawnSurface). A line whose points
+    lie on two levels is laid on the lower one, or left out: the lines of a car park under a bridge
+    climbed upright to its deck (user feedback)."""
     a, b = np.asarray(a, float), np.asarray(b, float)
     L = float(np.linalg.norm(b - a))
     if L < 0.05:
@@ -1202,6 +1213,10 @@ def _line(mesh, mat, surf, a, b, w=LINE_W):
     z = surf.height(side)
     if np.isnan(z).any():
         return False
+    if not _one_level(side, z):
+        z = surf.height(side, near=np.full(len(side), z.min()))
+        if np.isnan(z).any() or not _one_level(side, z):
+            return False
     z = z + PAINT
     m = len(pts)
     for i in range(k):
@@ -1243,12 +1258,17 @@ def _parking(mesh, roads, index, areas, paved):
         surf = DrawnSurface(None, None, meshes=[paved.mesh])
     road_surf = _drawn(roads, index)
 
-    def height_any(pts):
-        z = surf.height(pts) if surf is not None else np.full(len(pts), np.nan)
-        if GROUND is not None:             # (the level of the car park, not the ramp that crosses above it)
+    def height_any(pts, near=None):
+        # (the level of the car park, not the deck or ramp that crosses above it)
+        if near is not None:
+            g = np.asarray(near, float)
+        elif GROUND is not None:
             g = np.array([np.nan if v is None else float(v) for v in (GROUND(*p) for p in np.atleast_2d(pts))])
         else:
-            g = z
+            g = np.full(len(pts), np.nan)
+        z = surf.height(pts, near=g) if surf is not None else np.full(len(pts), np.nan)
+        z = np.where(np.abs(z - g) > 1.5, np.nan, z)
+        g = np.where(np.isnan(g), z, g)
         z2 = road_surf.height(pts, near=np.where(np.isnan(g), np.where(np.isnan(z), 0.0, z), g))
         z2 = np.where(np.abs(z2 - np.where(np.isnan(g), z2, g)) < 1.5, z2, np.nan)
         return np.where(np.isnan(z), z2, np.fmax(z, z2))

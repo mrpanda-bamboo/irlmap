@@ -1,10 +1,10 @@
 -- irlmap Speedometer: speed, gear, RPM arc or LED bar and a shift light.
 -- Settings come from config.json next to this script (written by the launcher before each start):
---   enabled, style ('dial' | 'digital'), scale, opacity, rpm, shift_light, gear, mph.
+--   enabled, fuel, style ('dial' | 'digital'), scale, opacity, rpm, shift_light, gear, mph.
 -- Draws only into its own window, so it works on the monitor and in VR alike.
 
 local cfg = { enabled = true, style = 'dial', scale = 1.0, opacity = 0.85, rpm = true, shift_light = true,
-  gear = true, mph = false }
+  gear = true, mph = false, fuel = true }
 do
   local f = ac.dirname() .. '/config.json'
   if io.fileExists(f) then
@@ -132,6 +132,18 @@ local function text(str, size, centre, col)
   ui.dwriteDrawText(str, size, centre - m * 0.5, col)
 end
 
+-- fuel level: a bar with the litres beside it, orange and blinking when it runs low
+local function fuelBar(p, w, h, size)
+  if not cfg.fuel or not (car.maxFuel > 0) then return end
+  local f = math.min(1, math.max(0, car.fuel / car.maxFuel))
+  local a = cfg.opacity
+  local low = f < 0.12
+  local c = low and rgbm(1, 0.5, 0.1, (math.floor(flash * 2) % 2 == 0) and a or 0.45 * a) or rgbm(0.35, 0.85, 0.5, a)
+  ui.drawRectFilled(p, p + vec2(w, h), rgbm(1, 1, 1, 0.14 * a), h / 2)
+  if f > 0.01 then ui.drawRectFilled(p, p + vec2(math.max(w * f, h), h), c, h / 2) end
+  text(string.format('Fuel %.0f l', car.fuel), size, p + vec2(w / 2, h + size * 0.75), low and c or rgbm(1, 1, 1, 0.6 * a))
+end
+
 local function dial(size)
   local s = math.min(size.x, size.y)
   local c = O + vec2(size.x / 2, size.y / 2)
@@ -169,6 +181,7 @@ local function dial(size)
     ui.drawRectFilled(gc - vec2(s * 0.07, s * 0.065), gc + vec2(s * 0.07, s * 0.065), rgbm(1, 1, 1, 0.1 * cfg.opacity), s * 0.02)
     text(gearText(), s * 0.1, gc, col.shift or col.white)
   end
+  fuelBar(c + vec2(-s * 0.13, s * 0.355), s * 0.26, s * 0.018, s * 0.045)
 end
 
 local function digital(size)
@@ -199,6 +212,7 @@ local function digital(size)
   local v, unit = speedValue()
   text(tostring(v), (h - top) * 0.62, O + vec2(w * (cfg.gear and 0.6 or 0.45), mid - h * 0.02), col.white)
   text(unit, h * 0.1, O + vec2(w * (cfg.gear and 0.88 or 0.82), mid + h * 0.12), col.dim)
+  fuelBar(O + vec2(w * 0.09, h * 0.82), w * 0.22, h * 0.035, h * 0.085)
   if cfg.rpm then
     text(string.format('%d rpm', math.floor(smooth / 50 + 0.5) * 50), h * 0.09, O + vec2(w * 0.6, h - h * 0.1), col.dim)
   end

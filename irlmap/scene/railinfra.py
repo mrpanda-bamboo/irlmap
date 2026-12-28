@@ -398,6 +398,18 @@ def _heavy(mesh, tracks, grid, roads, index, ground, houses, every=None):
     return sup, n_masts, n_portals
 
 
+def _in_lane(roads, q, z, room=0.15):
+    """A point stands on a carriageway (decks included) of that level."""
+    for r in roads:
+        if r.z is None or len(r.pts) < 2 or np.abs(r.pts[0] - q).max() > 0.6 * len(r.pts) * R.STEP + r.hw + 5.0 \
+                and np.abs(r.pts - q).max(axis=1).min() > r.hw + 2.0:
+            continue
+        k = int(np.linalg.norm(r.pts - q, axis=1).argmin())
+        if np.linalg.norm(r.pts[k] - q) < r.hw + room and abs(float(r.z[k]) - z) < 1.5:
+            return True
+    return False
+
+
 def _trams(mesh, tracks, grid, roads, index, ground, houses, dsm, every=None):
     """Span wires across the street every 30 m, from a house wall or a pole on either side."""
     sup = _Supports()
@@ -435,7 +447,7 @@ def _trams(mesh, tracks, grid, roads, index, ground, houses, dsm, every=None):
             q = p + n * (off + at[0] + R.PARAPET[0] / 2)
             if not S._free(q) or S.SPACE._hit(q[None] + n * [[0.0], [0.3], [-0.05]], at[1] - 0.6, z + 7.4, 1).any():
                 return None
-            if not _off_tracks(every, q, z, 1.7):
+            if not _off_tracks(every, q, z, 1.7) or _in_lane(roads, q, at[1]):
                 return None
             _mast(mesh, q, at[1] - 0.3, z + 7.2, 0.17)
         else:

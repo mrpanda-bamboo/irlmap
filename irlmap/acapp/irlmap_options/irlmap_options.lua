@@ -66,7 +66,7 @@ function windowMain(dt)
   section('Driving')
   toggle('Automatic reset after a crash', S.timer, 'auto_reset',
     'Back on the road after a real crash, a rollover or when stuck far off the road. R resets by hand any time.')
-  toggle('Refuel at petrol stations', S.timer, 'refuel', 'Stand still next to a pump for 2 s, then wait 15 s.')
+  toggle('Refuel at petrol stations', S.timer, 'refuel', 'Drive into a green bay beside the pumps and stop: the tank is full after 15 s.')
   toggle('Open the timer window by itself', S.timer, 'auto_open')
   local w = ac.accessAppWindow('IMGUI_LUA_irlmap Timer_main')
   if w and w:valid() then

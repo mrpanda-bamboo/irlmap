@@ -90,6 +90,7 @@ class Road:
     parking: dict = field(default_factory=dict)   # {"left"/"right": lane | parallel | ...} street parking
     cut: np.ndarray | None = None      # (n, 2) signed offset limits [right (<= 0), left (>= 0)] of the built ribbon
     #                                    where another road runs beside it at another level (level_cuts)
+    beside: np.ndarray | None = None   # points held level with the carriageway beside them (level_sides)
     cut_other: np.ndarray | None = None   # (n, 2) that other road per side (-1: none) ...
     cut_low: np.ndarray | None = None     # (n, 2) ... and whether this road is the lower one (it carries the wall)
     nodes: np.ndarray | None = None    # OSM vertices of the way (shared with another way = a real junction)
@@ -2106,6 +2107,9 @@ def ease_breaks(roads, only=None, index=None):
             on = np.concatenate([np.abs(owner_surface(roads, index, k, roads[k].pts[o], dip=False) - roads[k].z[o]) < 0.15
                                  for k, o in parts])        # (NaN: on no other road)
             np.maximum.at(held, inv, on.astype(float))
+        side = np.concatenate([roads[k].beside[o] if getattr(roads[k], "beside", None) is not None and len(roads[k].beside) == len(o)
+                               else np.zeros(len(o), bool) for k, o in parts])     # (level with the lane beside)
+        np.maximum.at(held, inv, side.astype(float))
         held[[0, -1]] = 1.0
         stuck = np.zeros(len(s) - 2, bool)
         for _ in range(80):
@@ -2163,10 +2167,10 @@ def _key(roads, k):
     return roads[k].rank, -k
 
 
-def owner_surface(roads, index, ri, pts, margin=-0.02, beyond=None, dip=True):
+def owner_surface(roads, index, ri, pts, margin=-0.02, beyond=None, dip=True, skip=None):
     """Surface height (just under it: 1 cm at its edge, DIP more from 0.2 m inside) of the most
     important road above ri in junction order whose carriageway, with its rounded corners, covers
-    each point; NaN where none does."""
+    each point; NaN where none does. skip (n, 2): roads that do not count at a point (parted by a wall)."""
     out = np.full(len(pts), np.nan)
     if not len(pts):
         return out
@@ -2175,6 +2179,9 @@ def owner_surface(roads, index, ri, pts, margin=-0.02, beyond=None, dip=True):
         return out
     for c0, c1 in segs.chunks(pts):
         t, dist, oo = _project_many(pts[c0:c1], segs.a, segs.b)
+        if skip is not None:
+            of = np.array([oj for oj, _ in segs.pairs])
+            dist = np.where((of[None, :] == skip[c0:c1, :1]) | (of[None, :] == skip[c0:c1, 1:]), np.inf, dist)
         # the most important road, and of its segments the nearest: a segment whose end merely
         # reaches the point (t clamped) would give the height a few metres along the road
         rows, col, ohw = _owner_pick(segs, t, dist, margin)
@@ -2204,6 +2211,25 @@ def _owner_segs(roads, index, ri, pts):
     return _Segs(roads, pairs) if pairs else None
 
 
+def _parted(r, sel, k):
+    """(len(sel) * k, 2): the roads a wall parts from road r at each cross sample (level_cuts), -1: none.
+    r is not laid onto those there: the two surfaces end at the wall, each at its own height."""
+    if r.cut is None or r.cut_other is None or len(r.cut) != len(r.pts):
+        return None
+    o = np.where(np.isfinite(r.cut[sel]), r.cut_other[sel], -1)
+    return np.repeat(o, k, axis=0) if (o >= 0).any() else None
+
+
+def _at_wall(r, sel, off):
+    """(m, k) bool: cross samples on a side of road r that ends at a wall (level_cuts). There the carriageway
+    keeps its own height right up to the wall: it folded up or down 40 cm just before it wherever a third street
+    (not the one noted for the wall) lay within reach (Basel: three streets meeting beside a ramp)."""
+    if r.cut is None or len(r.cut) != len(r.pts):
+        return np.zeros(np.shape(off), bool)
+    on = np.isfinite(r.cut[sel])
+    return np.where(np.asarray(off) < 0, on[:, :1], on[:, 1:])
+
+
 def section(roads, index, ri, sel, unit, off=None):
     """Road surface points of road ri at points sel and cross offsets unit * (half width + flare)
     (or the offsets `off` (m, k) themselves): (xy (m, k, 2), z (m, k)). Where the carriageway lies on
@@ -2217,28 +2243,30 @@ def section(roads, index, ri, sel, unit, off=None):
         off = unit[None, :] * hwp[:, None]
     xy = r.pts[sel, None, :] + left[:, None, :] * off[..., None]
     z = r.cross_z(sel, off)
+    skip = _parted(r, sel, off.shape[1])
+    reach = np.where(_at_wall(r, sel, off), LOW_WALL, WARP_MAX)
     if index is not None and r.bridge and not r.tunnel and hasattr(index, "with_bridges"):
         # a deck is laid onto a more important deck it overlaps at about its level (a merging ramp,
         # one-way decks side by side: two coplanar surfaces flickered) and onto the street at its ends
         bi = index.with_bridges()
-        zo = owner_surface(roads, bi, ri, xy.reshape(-1, 2)).reshape(z.shape)
-        lay = ~np.isnan(zo) & (np.abs(zo - z) < WARP_MAX)
+        zo = owner_surface(roads, bi, ri, xy.reshape(-1, 2), skip=skip).reshape(z.shape)
+        lay = ~np.isnan(zo) & (np.abs(zo - z) < reach)
         z = np.where(lay, zo, z)
     elif index is not None and not r.bridge:
-        zo = owner_surface(roads, index, ri, xy.reshape(-1, 2)).reshape(z.shape)
-        lay = ~np.isnan(zo) & (np.abs(zo - z) < WARP_MAX)
+        zo = owner_surface(roads, index, ri, xy.reshape(-1, 2), skip=skip).reshape(z.shape)
+        lay = ~np.isnan(zo) & (np.abs(zo - z) < reach)
         z = np.where(lay, zo, z)
-        z = _capped(roads, index, ri, xy.reshape(-1, 2), z.reshape(-1)).reshape(z.shape)
+        z = _capped(roads, index, ri, xy.reshape(-1, 2), z.reshape(-1), skip, reach.reshape(-1)).reshape(z.shape)
     return xy, z
 
 
-def _capped(roads, index, ri, pts, z):
+def _capped(roads, index, ri, pts, z, skip=None, reach=None):
     """z, but never above the surface of a more important road whose carriageway (plus GUARD)
     covers the point: a lesser road (a gravel track beside a main road, the skirt of a side road,
     a point too far off to be laid) can never lie on top of it."""
     out = np.zeros(len(pts))
-    cap = owner_surface(roads, index, ri, pts, margin=GUARD, beyond=out)
-    over = ~np.isnan(cap) & (z > cap) & (z - cap < WARP_MAX)    # (not a road passing over it)
+    cap = owner_surface(roads, index, ri, pts, margin=GUARD, beyond=out, skip=skip)
+    over = ~np.isnan(cap) & (z > cap) & (z - cap < (WARP_MAX if reach is None else reach))    # (not a road passing over it)
     return np.where(over, cap, z)
 
 
@@ -2950,13 +2978,16 @@ def _ribbon(roads, index, ri, sel, mat) -> Mesh:
     skirt_xy = np.concatenate([pts + left * sko_r[:, None], pts + left * sko_l[:, None]])
     skirt_z = np.r_[zc[:, 0] - np.where(cut_r, 0.3, 0.12), zc[:, -1] - np.where(cut_l, 0.3, 0.12)]
     if not r.bridge:
-        skirt_z = _capped(roads, index, ri, skirt_xy, skirt_z)
+        skip = _parted(r, sel, 1)
+        skirt_z = _capped(roads, index, ri, skirt_xy, skirt_z, None if skip is None else np.tile(skip, (2, 1)))
         skirt_z = _under_others(roads, index, ri, skirt_xy, skirt_z)
     if not r.bridge:       # the hard rule once more, on exactly the vertices written (validate.check_cover)
         xy = np.concatenate([(pts[:, None] + left[:, None] * co[:, :, None]).reshape(-1, 2), skirt_xy])
         zz = np.concatenate([zc.ravel(), skirt_z])
-        zo = owner_surface(roads, index, ri, xy, margin=0.0)
-        over = ~np.isnan(zo) & (zz > zo) & (zz - zo < WARP_MAX)
+        zo = owner_surface(roads, index, ri, xy, margin=0.0, skip=None if skip is None else np.concatenate(
+            [np.repeat(skip, co.shape[1], axis=0), np.tile(skip, (2, 1))]))
+        wall = np.concatenate([_at_wall(r, sel, co).ravel(), _at_wall(r, sel, co[:, :1]).ravel(), _at_wall(r, sel, co[:, -1:]).ravel()])
+        over = ~np.isnan(zo) & (zz > zo) & (zz - zo < np.where(wall, LOW_WALL, WARP_MAX))
         zz = np.where(over, zo - 0.002, zz)
         zc, skirt_z = zz[:zc.size].reshape(zc.shape), zz[zc.size:]
     elif len(pts) > 4 and r.cut is None:       # single points of a deck out of line with both neighbours (a ramp's edge
@@ -3073,7 +3104,8 @@ LEVEL_NEAR = 1.0        # ... side by side when their edges are closer than this
 LEVEL_PARALLEL = 0.7    # |cos| above this: side by side
 LEVEL_K = 21            # cross samples over a carriageway
 LEVEL_KEEP = 1.0        # a cut never leaves less than this width (m)
-LOW_WALL = 0.5          # m: two carriageways less than this apart in height: no parapet between them
+LOW_WALL = 0.15         # m: two carriageways less than this apart in height: no parapet between them
+WALL_GAP = 0.3          # m from the next wall: an open step the upper road closes itself (_level_lines)
 LEVEL_WALL = 0.25       # parapet on top of a level wall: thickness (height PARAPET[1])
 
 
@@ -3645,6 +3677,199 @@ def deck_groups(roads, index):
     return changed
 
 
+SIDE_NEAR = 1.0     # m: carriageways side by side with less than this between their edges ...
+SIDE_STEP = 0.12    # ... and this much height between those edges have a step between two lanes
+
+
+def _side_gaps(roads, index, dw, ri, cut=False, above=None):
+    """Both edges of road ri against the carriageways running along beside them: (dz, other), each (n, 2) for
+    the right / left edge: height of the other road's surface over ours there (NaN: none beside), and which."""
+    r = roads[ri]
+    n = len(r.pts)
+    dz, who, best = np.full((n, 2), np.nan), np.full((n, 2), -1), np.full((n, 2), -np.inf)
+    sel = np.flatnonzero(dw[ri])
+    hwp = r.hw + (r.flare if r.flare is not None and len(r.flare) == n else np.zeros(n))
+    for w0 in range(0, len(sel), 128):
+        q = sel[w0:w0 + 128]
+        offs = np.column_stack([-hwp[q], hwp[q]])
+        if cut and r.cut is not None:
+            offs = np.clip(offs, r.cut[q, 0][:, None], r.cut[q, 1][:, None])
+        _, rows, oj, marg, zo, par = _level_samples(roads, index, dw, ri, q, offs, near=SIDE_NEAR, cut=cut)
+        if not len(rows):
+            continue
+        d = zo - r.cross_z(q, offs).ravel()[rows]
+        ok = (par >= LEVEL_PARALLEL) & (np.abs(d) < CLEAR)
+        if above is not None:
+            ok &= np.array([above(k) for k in oj], bool)
+        for k in np.flatnonzero(ok):
+            i, c = q[rows[k] // 2], rows[k] % 2
+            if marg[k] > best[i, c]:
+                best[i, c], dz[i, c], who[i, c] = marg[k], d[k], oj[k]
+    return dz, who
+
+
+def _walled(roads, index, dw, long=None):
+    """{road: (n, 2) bool}: edges (right, left) where the step to the carriageway beside belongs to a stretch
+    that reaches LEVEL_MIN somewhere: a wall parts the two from where the step starts. Stretches are followed
+    across the pieces of a street and both of its sides (edge points within 2 m of each other). long: also those
+    this many points long that level_sides could not level (both lanes held by other roads)."""
+    runs, cells = [], defaultdict(list)
+    for ri, r in enumerate(roads):
+        if r.z is None or r.tunnel or len(r.pts) < 2 or not dw[ri].any():
+            continue
+        dz, _ = _side_gaps(roads, index, dw, ri)
+        d = r.dirs()
+        left = np.column_stack([-d[:, 1], d[:, 0]])
+        for c in (0, 1):
+            for run in _runs(np.isfinite(dz[:, c]) & (np.abs(dz[:, c]) >= SIDE_STEP)):
+                k = len(runs)
+                runs.append((ri, c, run, float(np.abs(dz[run, c]).max())))
+                e = r.pts[run] + left[run] * (r.hw if c else -r.hw)
+                for q in {tuple(v) for v in np.floor(e / 2.0).astype(int)}:
+                    cells[q].append(k)
+    top = list(range(len(runs)))
+
+    def find(k):
+        while top[k] != k:
+            top[k] = top[top[k]]
+            k = top[k]
+        return k
+    for (x, y), ks in cells.items():
+        for q in ((0, 0), (1, 0), (0, 1), (1, 1), (1, -1)):
+            for j in cells.get((x + q[0], y + q[1]), ()):
+                top[find(ks[0])] = find(j)
+        for j in ks[1:]:
+            top[find(ks[0])] = find(j)
+    high = defaultdict(float)
+    for k, q in enumerate(runs):
+        reach = long is not None and q[2].stop - q[2].start >= long
+        high[find(k)] = max(high[find(k)], LEVEL_MIN if reach else q[3])
+    out = {}
+    for k, (ri, c, run, _) in enumerate(runs):
+        if high[find(k)] >= LEVEL_MIN:
+            out.setdefault(ri, np.zeros((len(roads[ri].pts), 2), bool))[run, c] = True
+    return out
+
+
+def _one_ramp(a, b) -> bool:
+    """Two service ways that meet at an end and run side by side: the lanes of one ramp or yard, one surface."""
+    if a.priority > 3 or b.priority > 3:
+        return False
+    A, B = a.pts[[0, -1]], b.pts[[0, -1]]
+    return bool(np.linalg.norm(A[:, None] - B[None], axis=-1).min() < 1.0)
+
+
+def level_sides(roads, index, log=print):
+    """Two carriageways side by side without room for a wall between them are either level or parted by a wall.
+    The two directions of a street come from two profiles: where they lay 12 cm to 1 m apart the drawn roads met
+    in a step (or a slope of asphalt) in the middle of the street. The less important one takes the height of the
+    other along the whole stretch; stretches that reach LEVEL_MIN somewhere (a ramp climbing away) are
+    left to level_cuts, whose wall starts where the step does. Returns the roads changed."""
+    dw = _drawn_all(roads)
+    walled = _walled(roads, index, dw)
+    changed = 0
+    for ri in sorted(range(len(roads)), key=lambda k: _key(roads, k), reverse=True):
+        r = roads[ri]
+        if r.z is None or r.tunnel or r.ring or len(r.pts) < 3 or not dw[ri].any():
+            continue
+        me = _key(roads, ri)
+        dz, who = _side_gaps(roads, index, dw, ri, above=lambda k: _key(roads, k) > me)
+        need, anchors = np.zeros(len(r.pts)), np.zeros(len(r.pts), bool)
+        if ri in walled:                # (no wall between the two lanes of a ramp: Basel, a garage)
+            same = np.isin(who, [k for k in np.unique(who) if k >= 0 and _one_ramp(r, roads[k])])
+            dz[walled[ri] & ~same] = np.nan
+        for c in (0, 1):
+            for run in _runs(np.isfinite(dz[:, c])):
+                v = np.abs(dz[run, c])
+                if v.max() >= LEVEL_MIN or v.max() < SIDE_STEP or run.stop - run.start < 3:
+                    continue
+                m = np.arange(run.start, run.stop)
+                m = m[~anchors[m] | (np.abs(dz[m, c]) < np.abs(need[m]))]
+                need[m], anchors[m] = dz[m, c], True
+        if not anchors.any():
+            continue
+        _blend_in(roads, ri, anchors, need)
+        r.pinned = anchors if r.pinned is None else (r.pinned | anchors)
+        r.beside = anchors if r.beside is None or len(r.beside) != len(anchors) else (r.beside | anchors)
+        changed += 1
+    return changed
+
+
+LINK_SHORT = 30         # points: a street this short between two others
+LINK_OFF = 0.12         # m its profile may miss the surface of the street it ends on
+LINK_GRADE = 0.22       # steepest grade it may get for lying on both
+
+
+def lay_links(roads, index) -> int:
+    """A short steep street between two others ends on both carriageways: its profile was one straight ramp from
+    centre line to centre line, 30 cm below the upper street already at that street's edge (Basel). It
+    lies on each street up to its edge and climbs in between. Returns the streets changed."""
+    n = 0
+    for ri, r in enumerate(roads):
+        if r.z is None or r.bridge or r.tunnel or r.ring or r.on_route or not 6 <= len(r.pts) <= LINK_SHORT or len(r.chain or ()) > 1:
+            continue
+        own = owner_surface(roads, index, ri, r.pts, dip=False)
+        on = np.isfinite(own) & (np.abs(own - r.z) < WARP_MAX)
+        if not (on[0] and on[-1]) or on.all():
+            continue
+        a, b = int(np.argmin(on)) - 1, len(on) - int(np.argmin(on[::-1]))     # last point on either street
+        if on[a + 1:b].any() or b - a < 4 or max(np.abs(own - r.z)[on]) < LINK_OFF:
+            continue
+        g = (own[b] - own[a]) / (b - a)
+        if abs(g) * 1.2 / STEP > LINK_GRADE:
+            continue
+        u = np.arange(b - a + 1) / (b - a)
+        ends = 0.6 * g * (b - a)
+        z = (own[a] * (2 * u**3 - 3 * u**2 + 1) + own[b] * (3 * u**2 - 2 * u**3) + ends * (2 * u**3 - 3 * u**2 + u))
+        r.z = np.concatenate([own[:a], z, own[b + 1:]])
+        n += 1
+    return n
+
+
+def settle_sides(roads, index, log=print, rounds=4):
+    """level_sides until nothing is left to do: the streets joining a street that moved follow it, then every
+    street is made smooth again (which may move an edge a little: the next round). Run before level_cuts."""
+    every = index.with_bridges() if hasattr(index, "with_bridges") else SegmentIndex(roads, bridges=True)
+    before = side_steps(roads, every)
+    n = 0
+    for _ in range(rounds):
+        k = level_sides(roads, every, log)
+        if not k:
+            break
+        n += k
+        _overlap_pin(roads, index)
+        ease_breaks(roads, index=every)
+    k = lay_links(roads, index)
+    if k:
+        log(f"Roads: {k} short links laid onto the streets at both ends")
+    if n:
+        log(f"Roads: steps between lanes side by side on {STEP * sum(q[5] for q in before) / 2:.0f} m levelled or left to a wall")
+    return n
+
+
+def side_steps(roads, index=None):
+    """Points where two carriageways lie side by side with a step of SIDE_STEP to LEVEL_MIN between them and no
+    wall (both as drawn, level cuts included): [(x, y, step, road, other)], strongest first."""
+    index = index or SegmentIndex(roads, bridges=True)
+    dw = _drawn_all(roads)
+    out = []
+    for ri, r in enumerate(roads):
+        if r.z is None or r.tunnel or len(r.pts) < 3 or not dw[ri].any():
+            continue
+        dz, who = _side_gaps(roads, index, dw, ri, cut=True)
+        walled = np.zeros_like(who, bool) if r.cut is None else np.isfinite(r.cut)
+        d = r.dirs()
+        left = np.column_stack([-d[:, 1], d[:, 0]])
+        for c in (0, 1):
+            for run in _runs(np.isfinite(dz[:, c]) & (np.abs(dz[:, c]) >= SIDE_STEP) & ~walled[:, c]):
+                if run.stop - run.start < 3:
+                    continue
+                i = run.start + int(np.abs(dz[run, c]).argmax())
+                p = r.pts[i] + left[i] * (r.hw if c else -r.hw)
+                out.append((float(p[0]), float(p[1]), float(abs(dz[i, c])), ri, int(who[i, c]), run.stop - run.start))
+    return sorted(out, key=lambda q: -q[2])
+
+
 def level_cuts(roads, log=print):
     """Two roads side by side (or overlapping in plan) at levels LEVEL_MIN or more apart, where neither
     is laid onto the other (roads.section only lays within WARP_MAX) and no deck stands CLEAR above the
@@ -3657,6 +3882,7 @@ def level_cuts(roads, log=print):
     open_air, below = SegmentIndex(roads, bridges=True), None
     dw = _drawn_all(roads)
     u = np.linspace(-1.0, 1.0, LEVEL_K)
+    walled = _walled(roads, open_air, dw, long=8)
     total, n_roads = 0, 0
     for ri, r in enumerate(roads):
         r.cut = r.cut_other = r.cut_low = None
@@ -3682,7 +3908,10 @@ def level_cuts(roads, log=print):
             dz = zo - zx
             up_bridge = np.where(dz > 0, np.array([roads[k].bridge for k in oj], bool), r.bridge)
             head = np.abs(dz) - np.where(up_bridge, DECK, 0.0)
-            q = (np.abs(dz) >= (FORK_START if r.tunnel else LEVEL_MIN)) & (par >= LEVEL_PARALLEL) & (~up_bridge | (head < CLEAR))
+            least = np.full(len(dz), FORK_START if r.tunnel else LEVEL_MIN)
+            if ri in walled:            # (the wall starts where the step does)
+                least[walled[ri][sel[rows // LEVEL_K], (rows % LEVEL_K >= LEVEL_K // 2).astype(int)]] = SIDE_STEP
+            q = (np.abs(dz) >= least) & (par >= LEVEL_PARALLEL) & (~up_bridge | (head < CLEAR))
             if not q.any():
                 continue
             np.maximum.at(apart, sel[rows[q] // LEVEL_K], np.abs(dz[q]))
@@ -3789,58 +4018,89 @@ def _surface_at_pts(o, q):
     return np.array([o.surface_z(s_, t_, f_) for s_, t_, f_ in zip(si, t[rr, si], off[rr, si])], float)
 
 
+def _level_lines(roads):
+    """The retaining walls of the level cuts as lines: (points, direction to the upper road, height of the
+    lower carriageway, height of the upper one, upper one is a deck). The lower road brings its wall; where it
+    has none (three streets meet at a node: 6 m of open step in Basel) the upper road closes the gap."""
+    lines, P0, P1 = [], [], []
+    for lower in (True, False):
+        for r in roads:
+            if r.cut is None or r.cut_low is None or r.z is None or (r.tunnel and not lower):
+                continue
+            d = r.dirs()
+            left = np.column_stack([-d[:, 1], d[:, 0]])
+            for col, sg in ((1, 1.0), (0, -1.0)):
+                act = np.isfinite(r.cut[:, col]) & (r.cut_low[:, col] == lower) & (r.cut_other[:, col] >= 0)
+                for run in _runs(act):
+                    idx = np.arange(run.start, run.stop)
+                    if len(idx) < 2:
+                        continue
+                    c = r.cut[idx, col]
+                    q = r.pts[idx] + left[idx] * c[:, None]
+                    own = r.cross_z(idx, c[:, None])[:, 0]
+                    far = np.empty(len(idx))
+                    for oj in np.unique(r.cut_other[idx, col]):
+                        m = r.cut_other[idx, col] == oj
+                        far[m] = _surface_at_pts(roads[oj], q[m])
+                    if lower:
+                        upb = np.array([roads[o].bridge for o in r.cut_other[idx, col]], bool)
+                        lines.append((q, sg * left[idx], own, far, upb))
+                        P0.append(q[:-1])
+                        P1.append(q[1:])
+                        continue
+                    open_ = own - far > LOW_WALL
+                    if P0 and open_.any():
+                        a, b = np.concatenate(P0), np.concatenate(P1)
+                        ab = b - a
+                        ap = q[:, None] - a[None]
+                        u = np.clip((ap * ab).sum(-1) / np.maximum((ab * ab).sum(-1), 1e-9), 0.0, 1.0)
+                        open_ &= np.linalg.norm(ap - u[..., None] * ab, axis=-1).min(axis=1) > WALL_GAP
+                    wide = np.convolve(open_, np.ones(5), "same") > 0 if len(open_) >= 5 else open_
+                    for g in _runs(wide):
+                        if g.stop - g.start >= 3:
+                            lines.append((q[g], -sg * left[idx][g], far[g], own[g], np.full(g.stop - g.start, r.bridge)))
+    return lines
+
+
 def level_walls(roads) -> Mesh:
     """Concrete retaining walls on the level cuts (level_cuts): from just under the lower road up to
     the upper road's surface, with a parapet on top (a bridge deck: up to the deck, its parapet stands
     on the deck edge, see bridge_structures)."""
     mesh = Mesh()
-    for ri, r in enumerate(roads):
-        if r.cut is None or r.cut_low is None or r.z is None:
-            continue
-        d = r.dirs()
-        left = np.column_stack([-d[:, 1], d[:, 0]])
-        for col, sg in ((1, 1.0), (0, -1.0)):
-            act = np.isfinite(r.cut[:, col]) & r.cut_low[:, col] & (r.cut_other[:, col] >= 0)
-            for run in _runs(act):
-                idx = np.arange(run.start, run.stop)
-                if len(idx) < 2:
-                    continue
-                c = r.cut[idx, col]
-                out = sg * left[idx]                       # towards the upper road
-                q = r.pts[idx] + left[idx] * c[:, None]
-                bot = r.cross_z(idx, c[:, None])[:, 0] - 0.3
-                ztop = np.empty(len(idx))
-                for oj in np.unique(r.cut_other[idx, col]):
-                    m = r.cut_other[idx, col] == oj
-                    ztop[m] = _surface_at_pts(roads[oj], q[m])
-                upb = np.array([roads[o].bridge for o in r.cut_other[idx, col]], bool)
-                # (a parapet of 35 cm on a step of 20 cm was a lone block between two lanes)
-                rise = smooth_1d(np.maximum(ztop - bot - 0.3, 0.0), 3.0)
-                para = PARAPET[1] * np.clip((rise - LOW_WALL) / 0.4, 0.0, 1.0)
-                s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))])
-                for k in range(len(idx) - 1):
-                    if np.linalg.norm(q[k + 1] - q[k]) < 0.05:
-                        continue
-                    u0, u1 = s[k] / 2.5, s[k + 1] / 2.5
-                    f0, f1 = q[k] - out[k] * 0.03, q[k + 1] - out[k + 1] * 0.03
-                    t0 = ztop[k] + (para[k] if not upb[k] else -0.02)
-                    t1 = ztop[k + 1] + (para[k + 1] if not upb[k + 1] else -0.02)
-                    n_in = np.r_[-(out[k] + out[k + 1]) / 2, 0.0]
-                    _face(mesh, "irl_concrete", [(*f0, bot[k]), (*f1, bot[k + 1]), (*f1, t1), (*f0, t0)], n_in,
-                          [(u0, bot[k] / 2.5), (u1, bot[k + 1] / 2.5), (u1, t1 / 2.5), (u0, t0 / 2.5)])
-                    if upb[k] and upb[k + 1]:
-                        # parapet + railing on the deck's cut edge (bridge_structures leaves that side out)
-                        t0, t1 = ztop[k] + PARAPET[1], ztop[k + 1] + PARAPET[1]
-                    b0, b1 = q[k] + out[k] * LEVEL_WALL, q[k + 1] + out[k + 1] * LEVEL_WALL
-                    _face(mesh, "irl_concrete", [(*f0, t0), (*f1, t1), (*b1, t1), (*b0, t0)], (0, 0, 1),
-                          [(u0, 0), (u1, 0), (u1, 0.1), (u0, 0.1)])
-                    _face(mesh, "irl_concrete", [(*b0, ztop[k] - 0.05), (*b1, ztop[k + 1] - 0.05), (*b1, t1), (*b0, t0)],
-                          np.r_[(out[k] + out[k + 1]) / 2, 0.0], [(u0, 0), (u1, 0), (u1, 0.15), (u0, 0.15)])
-                    if upb[k] and upb[k + 1]:
-                        rp0, rp1 = q[k] + out[k] * 0.12, q[k + 1] + out[k + 1] * 0.12
-                        rq_ = [(*rp0, t0), (*rp1, t1), (*rp1, t1 + RAIL), (*rp0, t0 + RAIL)]
-                        for w_ in (n_in, -n_in):
-                            _face(mesh, "irl_d_railing", rq_, w_, [(s[k], 0), (s[k + 1], 0), (s[k + 1], 1), (s[k], 1)])
+    for q, out, zlow, ztop, upb in _level_lines(roads):
+        bot = zlow - 0.3
+        # (a parapet of 35 cm on a step of 20 cm was a lone block between two lanes)
+        rise = smooth_1d(np.maximum(ztop - zlow, 0.0), 3.0)
+        para = PARAPET[1] * np.clip((rise - LOW_WALL) / 0.4, 0.0, 1.0)
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))])
+        n = len(q)
+        head = ztop + np.where(upb, -0.02, para)
+        for k in range(n - 1):
+            if np.linalg.norm(q[k + 1] - q[k]) < 0.05:
+                continue
+            u0, u1 = s[k] / 2.5, s[k + 1] / 2.5
+            f0, f1 = q[k] - out[k] * 0.03, q[k + 1] - out[k + 1] * 0.03
+            t0, t1 = head[k], head[k + 1]
+            n_in = np.r_[-(out[k] + out[k + 1]) / 2, 0.0]
+            _face(mesh, "irl_concrete", [(*f0, bot[k]), (*f1, bot[k + 1]), (*f1, t1), (*f0, t0)], n_in,
+                  [(u0, bot[k] / 2.5), (u1, bot[k + 1] / 2.5), (u1, t1 / 2.5), (u0, t0 / 2.5)])
+            if upb[k] and upb[k + 1]:
+                # parapet + railing on the deck's cut edge (bridge_structures leaves that side out)
+                t0, t1 = ztop[k] + PARAPET[1], ztop[k + 1] + PARAPET[1]
+            b0, b1 = q[k] + out[k] * LEVEL_WALL, q[k + 1] + out[k + 1] * LEVEL_WALL
+            _face(mesh, "irl_concrete", [(*f0, t0), (*f1, t1), (*b1, t1), (*b0, t0)], (0, 0, 1),
+                  [(u0, 0), (u1, 0), (u1, 0.1), (u0, 0.1)])
+            _face(mesh, "irl_concrete", [(*b0, ztop[k] - 0.05), (*b1, ztop[k + 1] - 0.05), (*b1, t1), (*b0, t0)],
+                  np.r_[(out[k] + out[k + 1]) / 2, 0.0], [(u0, 0), (u1, 0), (u1, 0.15), (u0, 0.15)])
+            for e, f, b, t in ((k, f0, b0, t0),) * (k == 0) + ((k + 1, f1, b1, t1),) * (k == n - 2):
+                along = (q[1] - q[0]) * -1.0 if e == 0 else q[-1] - q[-2]      # (closed at both ends)
+                _face(mesh, "irl_concrete", [(*f, bot[e]), (*b, bot[e]), (*b, t), (*f, t)], np.r_[along, 0.0],
+                      [(0, bot[e] / 2.5), (0.11, bot[e] / 2.5), (0.11, t / 2.5), (0, t / 2.5)])
+            if upb[k] and upb[k + 1]:
+                rp0, rp1 = q[k] + out[k] * 0.12, q[k + 1] + out[k + 1] * 0.12
+                rq_ = [(*rp0, t0), (*rp1, t1), (*rp1, t1 + RAIL), (*rp0, t0 + RAIL)]
+                for w_ in (n_in, -n_in):
+                    _face(mesh, "irl_d_railing", rq_, w_, [(s[k], 0), (s[k + 1], 0), (s[k + 1], 1), (s[k], 1)])
     return mesh
 
 

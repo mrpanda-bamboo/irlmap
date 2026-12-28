@@ -263,6 +263,7 @@ function renderSettings() {
   b.append(row("RPM", switchCtl(sp.rpm, (x) => setHud("speedo", "rpm", x))));
   b.append(row("Shift light", switchCtl(sp.shift_light, (x) => setHud("speedo", "shift_light", x)), "Flashes just before the limiter."));
   b.append(row("Gear", switchCtl(sp.gear, (x) => setHud("speedo", "gear", x))));
+  b.append(row("Fuel level", switchCtl(sp.fuel, (x) => setHud("speedo", "fuel", x))));
   b.append(row("Automatic car reset", switchCtl(s.hud.timer.auto_reset !== false, (x) => setHud("timer", "auto_reset", x)),
     "Off the road or crashed: the car is put back on the road by itself, pointing the right way and already rolling. R still works when this is off."));
   b.append(row("Timer opens by itself", switchCtl(s.hud.timer.auto_open, (x) => setHud("timer", "auto_open", x)), "Start-to-finish timer on road tracks (T start/stop, Y reset)."));
