@@ -67,14 +67,18 @@ def paint_faults(T: Track) -> dict:
     V = T.pos[T.idx[k]].astype(float)
     steep, _ = paint.faults(V)
     c = V.mean(axis=1)
-    z, _ = T.down(c, above=0.05, reach=60.0, want=DRIVE)
+    z, _ = T.down(c, above=0.05, reach=60.0, want=DRIVE | WALL)
     hang = ~(c[:, 2] - z < paint.HANG)
     return {"paint stands up": c[steep], "paint in the air": c[hang & ~steep]}
 
 
+EDGE, STEEP = 0.09, 0.5
+
+
 def lane_steps(T: Track, cell=0.4, low=0.22, high=1.4) -> np.ndarray:
     """Steps between two carriageways side by side without a wall between them (a street had half a metre between
-    its lanes, user feedback). Heights on a grid seen from above."""
+    its lanes, user feedback). Heights on a grid seen from above. An evenly sloping surface is no step: hill tracks
+    climb up to 40 %; it has to jump EDGE within 10 cm or be steeper than any road (STEEP over the 0.8 m)."""
     car = np.array([n[:6] == "1ROAD_" and (n[6:7].isdigit() or n[6:7] == "m" and n[7:8] in "-0123456789") for n in
                     (m[0] for m in T.mesh)])
     q = T.pos[T.idx[car[T.of]]]
@@ -103,7 +107,13 @@ def lane_steps(T: Track, cell=0.4, low=0.22, high=1.4) -> np.ndarray:
                 for h in (0.0, 0.25, 0.55, 0.85):
                     _, w, _ = T.cast(a + [0, 0, h], b - a, 1.0, WALL | SEEN)
                     shut |= (w >= 0) & ((T.flag[np.maximum(w, 0)] & ROAD) == 0)
-                out.append((a + (b - a) * 0.5)[~shut])
+                p, q = np.c_[X[r, s], Y[r, s]], np.c_[X[far], Y[far]]
+                f = np.linspace(0.0, 1.0, 2 * round(cell / 0.1) + 1)[None, :, None]
+                line = (p[:, None] + (q - p)[:, None] * f).reshape(-1, 2)
+                d, _, _ = T.cast(np.c_[line, np.full(len(line), 3000.0)], (0, 0, -1), 3000.0, ROAD)
+                jump = np.abs(np.diff(d.reshape(len(p), -1), axis=1)).max(axis=1)
+                flat = (jump < EDGE) & (np.abs(z[r, s] - z[far]) < STEEP * 2 * cell)
+                out.append((a + (b - a) * 0.5)[~shut & ~flat])
     h = np.concatenate(out) if out else np.zeros((0, 3))
     return np.array([p for p, n in group(h, 3.0) if n > 3]).reshape(-1, 3)
 

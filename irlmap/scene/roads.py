@@ -432,11 +432,44 @@ def _off_roofs(osm_ways, keep_ids=frozenset()):
     return [w for w in osm_ways if id(w) not in gone]
 
 
+LOOP_MIN = 30.0     # m round a loop from which a way that meets itself is cut there
+
+
+def _split_loops(osm_ways):
+    """A way that ends on a node of its own middle (a street that climbs round a bend and meets itself) becomes
+    pieces that meet there like any other streets. As one road no junction rule saw the place: its own surface
+    stood 0.7 m beside itself there. The loop is cut once more half way round, so every piece is an open line."""
+    from dataclasses import replace
+    out = []
+    for w in osm_ways:
+        p = np.asarray(w.pts, float)
+        n = len(p)
+        if n < 5 or w.tags.get("junction") in ("roundabout", "circular") or w.tags.get("area") == "yes" \
+                or w.tags.get("highway") not in ROAD_CLASSES or np.allclose(p[0], p[-1], atol=0.01):
+            out.append(w)
+            continue
+        cuts = set()
+        for end, far in ((n - 1, 0), (0, n - 1)):
+            d = np.hypot(*(p - p[end]).T)
+            for k in np.flatnonzero(d < 0.01):
+                if k in (0, n - 1) or abs(k - end) < 3:
+                    continue
+                a, b = sorted((int(k), end))
+                run = np.r_[0.0, np.cumsum(np.hypot(*np.diff(p[a:b + 1], axis=0).T))]
+                if run[-1] < LOOP_MIN:
+                    continue
+                cuts |= {int(k), a + int(np.clip(np.abs(run - run[-1] / 2).argmin(), 1, b - a - 1))}
+        ks = [0, *sorted(cuts), n - 1]
+        out += [replace(w, pts=p[a:b + 1]) for a, b in zip(ks, ks[1:])] if cuts else [w]
+    return out
+
+
 def build(osm_ways, region, route_way_ids=frozenset()):
     """Drivable roads inside the region, smoothed and resampled to STEP."""
     roads = []
     osm_ways = _off_roofs(osm_ways, route_way_ids)
     osm_ways, route_way_ids = _merge_open_rings(osm_ways, route_way_ids)
+    osm_ways = _split_loops(osm_ways)
     for w in osm_ways:
         t = w.tags
         hw = t.get("highway")
@@ -3100,7 +3133,7 @@ CLEAR_SPARE = 0.08      # decks are lifted this much above CLEAR
 CROSSING = 0.85         # |cos| between two roads below this: one crosses the other
 JOINT_MAX = 2.5         # a road end within this height of the deck it ends on is a junction (else it passes)
 LEVEL_MIN = WARP_MAX    # carriageways this far apart in height are two levels (laid onto each other below)
-LEVEL_NEAR = 1.0        # ... side by side when their edges are closer than this (skirts, a strip between)
+LEVEL_NEAR = 1.8        # ... side by side when their edges are closer than this (1.0: the wall ended where the strip got wider)
 LEVEL_PARALLEL = 0.7    # |cos| above this: side by side
 LEVEL_K = 21            # cross samples over a carriageway
 LEVEL_KEEP = 1.0        # a cut never leaves less than this width (m)
