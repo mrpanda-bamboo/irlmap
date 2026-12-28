@@ -43,7 +43,9 @@ do
   end
 end
 local li, ctl, contacts = 1, nil, 0
-local shot, cam, nextShot, nShot = nil, nil, 31, 0
+local shot, cam, nextShot, nShot = nil, nil, 32, 0
+-- 5 m from the side, then along the road and zoomed in: past the distance where the car's model changes, and back
+local DIST = { 5, 20, 33, 38, 50, 70, 45, 12 }
 local M, calm, part = {}, {}, 0
 local function gapOf(o, w)      -- air under a tyre (m)
   local h = o.wheels[w]
@@ -133,12 +135,14 @@ function script.update(dt)
   if shot and cam then
     local o = ac.getCar(shot)
     local s = o.look:clone():cross(o.up)
+    local d = DIST[math.max(1, math.min(t > nextShot - 0.8 and nShot + 1 or nShot, #DIST))]
     local from = o.position + s * 5 + o.up * 0.9 + o.velocity * dt
+    if d > 5 then from = o.position - o.look * d + s * (d * 0.12) + vec3(0, 1 + d * 0.06, 0) + o.velocity * dt end
     cam.transform.position = from
     cam.transform.look = (o.position + o.up * 0.5 + o.velocity * dt - from):normalize()
     cam.transform.up = vec3(0, 1, 0)
-    cam.fov, cam.ownShare = 40, 1
-    if t > nextShot and nShot < 4 and not ac.getSim().isMakingScreenshot then
+    cam.fov, cam.ownShare = d > 5 and math.deg(2 * math.atan(1.7 / d)) or 40, 1
+    if t > nextShot and nShot < #DIST and not ac.getSim().isMakingScreenshot then
       nextShot, nShot = t + 1.5, nShot + 1
       ac.makeScreenshot(out .. '/car_' .. nShot .. '.jpg', ac.ScreenshotFormat.JPG, function() end)
     end
