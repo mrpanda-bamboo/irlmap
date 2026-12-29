@@ -5,7 +5,9 @@ as it was driven in the recording, with wind and rain. Without the game.
 
 edit.json as for tools/cutfilm.py, and "music": [[bars, kind], ...]; a shot may say "engine": {"car", "event", "gain"} or false,
 "rev": [[seconds, rpm, gas], ...] (an engine over a black picture), "rain": [[seconds, 0..1], ...], "also": more cars.
-"bpm" and "key" (half tones) change the music, "style" takes tools/filmbeats.py for it ("phonk", "house"), "music_gain": 0 leaves it out. Works for tools/shorts.py too."""
+"bpm" and "key" (half tones) change the music, "style" takes tools/filmbeats.py for it ("phonk", "house"), "music_gain": 0 leaves it out.
+"engines": [{"car", "from", "to", "curve": [[second of the film, rpm, gas], ...], "gain", "air"}, ...] = one engine that runs on through the
+cuts, whatever the camera does; the shots under it make no engine sound of their own. Works for tools/shorts.py too."""
 
 import json
 import subprocess
@@ -105,6 +107,20 @@ def shot_sound(job):
     return out * ramp
 
 
+def running(k, r):
+    """An engine that runs on through the cuts: (first sample, sound)."""
+    n = int((r["to"] - r["from"]) * SR)
+    steps = r["from"] + np.arange(int(np.ceil(n / 1024)) + 1) * 1024 / SR
+    c = np.array(r["curve"], float)
+    x = engine(r["car"], r.get("event", "engine_ext"), np.interp(steps, c[:, 0], c[:, 1]), np.interp(steps, c[:, 0], c[:, 2]), f"run{k}")[:, :n]
+    n = x.shape[1]
+    e = np.sqrt(np.convolve(np.pad((x ** 2).mean(0)[::48], 300, mode="edge"), np.ones(601) / 601, mode="valid")) + 1e-4      # one loudness all the way
+    x = x * (0.16 / np.interp(np.arange(n) / 48, np.arange(len(e)), e)) * r.get("gain", 1)
+    x += np.stack([fm.noise(n, 120, 700), fm.noise(n, 120, 700)]) * r.get("air", 0.1)
+    i = np.arange(n) / SR
+    return int(r["from"] * SR), x * np.minimum(np.minimum(i / 0.08, (n / SR - i) / r.get("out", 0.4)), 1)
+
+
 def main(edit, scenes, out):
     e = json.loads(Path(edit).read_text(encoding="utf-8"))
     film = json.loads(Path(scenes).read_text(encoding="utf-8"))
@@ -122,9 +138,18 @@ def main(edit, scenes, out):
     music = np.fft.irfft(np.fft.rfft(music, axis=1) * (1 + 0.8 * f ** 2 / (f ** 2 + 3500.0 ** 2)), music.shape[1], axis=1)
     fm.rng = np.random.default_rng(11)
     total = sum(int(length(s) * SR) for s in e["shots"])
+    at = 0.0
+    for s in e["shots"]:
+        if any(r["from"] - 0.05 < at + length(s) / 2 < r["to"] for r in e.get("engines", [])):
+            s["engine"] = False
+        at += length(s)
     with ThreadPoolExecutor(6) as pool:
         parts = list(pool.map(shot_sound, [(film, k, s) for k, s in enumerate(e["shots"])]))
     cars = np.concatenate(parts, axis=1)[:, :total]
+    for k, r in enumerate(e.get("engines", [])):
+        i, y = running(k, r)
+        m = min(total - i, y.shape[1])
+        cars[:, i:i + m] += y[:, :m]
     at = 0
     for s in e["shots"]:                                              # single sounds: "whoosh": [seconds in the shot, ...], "click": the same
         for name, gain in (("whoosh", 0.5), ("click", 0.8)):
