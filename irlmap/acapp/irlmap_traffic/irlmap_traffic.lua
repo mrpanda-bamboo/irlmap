@@ -420,17 +420,26 @@ end
 
 -- For a film: the car is carried by its speed and turned by a pair of forces, and only put down anew when it is far off.
 -- Put down every frame it lands a few centimetres before or behind its place (the physics runs beside the pictures).
+local function beside(pos, dir, st)     -- (a film: metres to the right of its lane)
+  return st.side and pos + vec3(-dir.z, 0, dir.x) * st.side or pos
+end
+
 local function glide(idx, st, L, dt)
   local c = ac.getCar(idx)
   if not st.glide or st.glideLane ~= st.lane then st.glide, st.glideLane, st.rest = true, st.lane, nil return false end
-  local s, off = project(L, c.position, indexAt(L, st.s), 4, 6)
-  if off > 1 or math.abs(s - st.s) > 4 or dt > 0.2 then return false end
+  local _, d0 = bodyAt(L, st.s)
+  local s, off = project(L, st.side and beside(c.position, d0, { side = -st.side }) or c.position, indexAt(L, st.s), 4, 6)
+  if off > 1 or math.abs(s - st.s) > 4 or dt > 0.2 then
+    if off < 20 then log(string.format('film: car %d put down, off %.2f along %.2f', idx, off, s - st.s)) end
+    return false
+  end
   if st.put then     -- a car put down stands a little behind the place asked for (its middle is not its zero point)
     st.shift = math.max(-0.6, math.min(0.6, (st.shift or 0) + st.s - s))
     st.put = nil
   end
   st.s = s
   local pos, dir = bodyAt(L, s)
+  pos = beside(pos, dir, st)
   local e = pos - c.position
   e.y = 0
   e = e - dir * e:dot(dir)
@@ -439,13 +448,13 @@ local function glide(idx, st, L, dt)
   local above = c.position.y - pos.y
   st.rest = math.min(above, (st.rest or above) + 0.03 * dt)
   local hop, climb = above - st.rest, dir.y * st.v
-  if hop > 0.2 then return false end
+  if hop > 0.4 then log(string.format('film: car %d put down, hop %.2f', idx, hop)) return false end
   v.y = hop > 0.03 and climb - hop * 6 or math.max(climb - 1.5, math.min(climb + 0.1, c.velocity.y))
   physics.setCarVelocity(idx, v)
   local look = c.look
   local _, ahead = bodyAt(L, s + st.v * 0.15)     -- (turned towards where it is a moment later: the forces lag)
   local err = ahead - look * ahead:dot(look)
-  if err:length() > 0.2 or c.up.y < 0.9 then return false end
+  if err:length() > 0.2 or c.up.y < 0.9 then log(string.format('film: car %d put down, turned %.2f up %.2f', idx, err:length(), c.up.y)) return false end
   local rate = st.look and (look - st.look) / dt or vec3()
   st.look = look:clone()
   err.y, rate.y = 0, 0
@@ -466,6 +475,7 @@ local function drive(idx, st, dt)
   end
   st.s = wrap(L, st.s + st.v * dt)
   local pos, dir = bodyAt(L, st.s)
+  pos = beside(pos, dir, st)
   if not (gliding and glide(idx, st, L, dt)) then
     st.look, st.put = nil, gliding
     physics.setCarPosition(idx, pos + dir * (gliding and st.shift or 0) + vec3(0, 0.05, 0), -dir)   -- takes the direction the car's back points to
@@ -528,7 +538,7 @@ local function updateCars(dt)
         race = d.scene.race
         if gliding then for q in pairs(cars) do physics.setGripDecrease(q, ac.Wheel.All, 0.97) end end
         for k, q in ipairs(d.scene.cars) do
-          if cars[k] and lanes[q[1]] then cars[k].lane = q[1] place(k, cars[k], q[2] % lanes[q[1]].len) end
+          if cars[k] and lanes[q[1]] then cars[k].lane, cars[k].side = q[1], q[4] place(k, cars[k], q[2] % lanes[q[1]].len) end
         end
       end
     end

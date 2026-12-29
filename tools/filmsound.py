@@ -5,7 +5,7 @@ as it was driven in the recording, with wind and rain. Without the game.
 
 edit.json as for tools/cutfilm.py, and "music": [[bars, kind], ...]; a shot may say "engine": {"car", "event", "gain"} or false,
 "rev": [[seconds, rpm, gas], ...] (an engine over a black picture), "rain": [[seconds, 0..1], ...], "also": more cars.
-"bpm" and "key" (half tones) change the music. Works for tools/shorts.py too."""
+"bpm" and "key" (half tones) change the music, "style" takes tools/filmbeats.py for it ("phonk", "house"), "music_gain": 0 leaves it out. Works for tools/shorts.py too."""
 
 import json
 import subprocess
@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import filmbeats  # noqa: E402
 import filmmusic as fm  # noqa: E402
 
 SR, FPS, LEAD = fm.SR, 60, 40
@@ -113,18 +114,30 @@ def main(edit, scenes, out):
     key = 2 ** (e.get("key", 0) / 12)                                  # half tones up or down
     hz = fm.hz
     fm.hz = lambda n: hz(n) * key
-    music = fm.make([tuple(p) for p in e["music"]])
-    f = np.fft.rfftfreq(music.shape[1], 1 / SR)                       # a little more air above 3.5 kHz
+    if e.get("style"):
+        music = filmbeats.make(e["style"], [tuple(p) for p in e["music"]], e.get("bpm", 120))
+    else:
+        music = fm.make([tuple(p) for p in e["music"]])
+    f = np.fft.rfftfreq(music.shape[1], 1 / SR) * (not e.get("style"))  # a little more air above 3.5 kHz
     music = np.fft.irfft(np.fft.rfft(music, axis=1) * (1 + 0.8 * f ** 2 / (f ** 2 + 3500.0 ** 2)), music.shape[1], axis=1)
     fm.rng = np.random.default_rng(11)
     total = sum(int(length(s) * SR) for s in e["shots"])
     with ThreadPoolExecutor(6) as pool:
         parts = list(pool.map(shot_sound, [(film, k, s) for k, s in enumerate(e["shots"])]))
     cars = np.concatenate(parts, axis=1)[:, :total]
+    at = 0
+    for s in e["shots"]:                                              # single sounds: "whoosh": [seconds in the shot, ...], "click": the same
+        for name, gain in (("whoosh", 0.5), ("click", 0.8)):
+            for t in s.get(name, []):
+                y = getattr(filmbeats, name)()
+                i = max(at + int((t - (0.3 if name == "whoosh" else 0)) * SR), 0)
+                m = min(total - i, y.shape[1])
+                cars[:, i:i + m] += y[:, :m] * gain
+        at += int(length(s) * SR)
     loud = np.sqrt(np.convolve((cars ** 2).mean(0)[::48], np.ones(400) / 400, mode="same"))
     under = 1 - 0.42 * np.clip(np.interp(np.arange(total) / 48, np.arange(len(loud)), loud) / 0.12, 0, 1)    # the music steps back a little
     mix = cars * e.get("cars", 1.0)
-    m = min(total, music.shape[1])
+    m = 0 if e.get("music_gain") == 0 else min(total, music.shape[1])
     mix[:, :m] += music[:, :m] * under[:m] * e.get("music_gain", 0.62)
     mix = np.tanh(mix * 1.05) / 1.05
     fm.save(out, mix * min(1.0, 0.93 / np.abs(mix).max()))

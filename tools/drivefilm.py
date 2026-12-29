@@ -7,12 +7,12 @@ through the replay picture by picture (60 per second), so every frame is sharp a
 takes. scene.json: {"track", "car", "skin", "traffic", "time" (minutes), "weather", "scenes": {name: {
   "lane": 0, "at": [x, y], "kmh": 70, "drive": 14 (s), "skip": 3 (s before the film starts), "seconds": 8,
   "cars": [[lane, metres ahead of the start], [lane, x, y], ...], "pass": true (overtakes), "side": metres it moves over for that,
-  "rivals": [[car, skin], ...] with "race": {"push", "kmh", "gap", "headway", "accel", "decel"}: the other cars race,
+  "rivals": [[car, skin], ...] with "cars": [[lane, metres ahead, metres to the right], ...] and "race": {"push", "kmh", "gap", "headway", "accel", "decel"}: the other cars race,
   "follow": metres it stays behind the one ahead,
   "path": [[x, y, z], ...] with "gap" (m between its points) and "stop": [x, y] instead of a lane,
   "cam": "chase" | "front" | "side" | "low" | "cockpit" | "hood" | "fixed", "pos": [x, y, z], "look": [x, y, z], "fov": 50}}}
 Several cameras from one drive (the game starts once): "views": [{"name", "at": s after the start, "seconds", "speed": recorded
-moments per picture (2 = twice as fast), + everything about the camera}], frames then in <name>_<view>. More cameras:
+moments per picture (whole numbers only; 2 = twice as fast), + everything about the camera}], frames then in <name>_<view>. More cameras:
   "orbit" (drone): "angle", "dist", "high" and "over", each a number or [from, to]: degrees round the car (0 behind, 90 right,
       180 in front), metres away, metres up, metres above the car it looks at; "calm": how slowly it follows a turn
   "mount" (fixed to the car): "eye" and "aim" = [left, up, ahead] in metres
@@ -71,8 +71,8 @@ local LIVE = ac.getFolder(ac.FolderID.ACApps) .. '/lua/irlmap_traffic/live.json'
 local function traffic()
   local q = {}
   for _, c in ipairs(C.cars or {}) do
-    if c[3] then q[#q + 1] = { c[1] + 1, metres(LANES[c[1] + 1].p, c[2], c[3]) }
-    else q[#q + 1] = { c[1] + 1, metres(LANES[c[1] + 1].p, lane[li].x, -lane[li].z) + c[2] } end
+    if c[3] and not C.race then q[#q + 1] = { c[1] + 1, metres(LANES[c[1] + 1].p, c[2], c[3]) }
+    else q[#q + 1] = { c[1] + 1, metres(LANES[c[1] + 1].p, lane[li].x, -lane[li].z) + c[2], 0, c[3] } end
   end
   if #q > 0 then io.save(LIVE, JSON.stringify({ active = #q, scene = { id = 1, cars = q, glide = true, race = C.race } })) end
 end
@@ -421,7 +421,7 @@ def main(scene_file, name, still=None):
         if smoke:
             _set(video, {"SMOKE": 0})
         if old_assists is not None:         # no arrows of the ideal line in the film
-            _set(assists, {"IDEAL_LINE": 0})
+            _set(assists, {"IDEAL_LINE": 0, "DAMAGE": 0, "VISUALDAMAGE": 0})
         if old_particles is not None:
             particles.with_suffix(".ini.irlmap-backup").write_bytes(old_particles)
         particles.parent.mkdir(parents=True, exist_ok=True)
@@ -484,9 +484,8 @@ def main(scene_file, name, still=None):
             shots.unlink(missing_ok=True)
         ac.set_input(False)
         if old_assists is not None:   # (after set_input, which puts its own backup back)
-            line = re.search(rb"(?m)^IDEAL_LINE=([^\s;]*)", old_assists)
-            if line:
-                _set(assists, {"IDEAL_LINE": line[1].decode()})
+            _set(assists, {k: v[1].decode() for k in ("IDEAL_LINE", "DAMAGE", "VISUALDAMAGE")
+                           if (v := re.search(rb"(?m)^%s=([^\s;]*)" % k.encode(), old_assists))})
         if was_vr and was_vr != "off":
             ac.set_vr(was_vr)
 
