@@ -1357,8 +1357,8 @@ def _lamps(mesh, roads, index, ground, building_rings, paved):
         for at in np.arange(LAMP_EVERY / 2, s[-1] - 4, LAMP_EVERY):
             i = int(np.searchsorted(s, at))
             i = min(i, len(r.pts) - 1)
-            if not r.keep[i]:
-                continue
+            if not r.keep[i] or (r.urban is not None and len(r.urban) == len(r.pts) and not r.urban[i]):
+                continue                      # (no lamps beside a few barns on a pass road)
             d = dirs[i]
             left = np.array([-d[1], d[0]])
             walk = (getattr(r, "walks", {}) or {}).get(side, 0.0)

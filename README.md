@@ -11,7 +11,7 @@ Pick a road or a whole town on the map, press build, and drive it.
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-blue) ![Assetto Corsa](https://img.shields.io/badge/Assetto%20Corsa-CSP-red) ![License](https://img.shields.io/badge/license-MIT-green)
 
-<a href="https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4"><img src="docs/images/drive.webp" width="100%" alt="A car overtaking on the Hardbrücke in Zürich, the Rhine in Basel as a photo and in the game, the Klausen Pass, a street in Bern, refuelling and rain, recorded in Assetto Corsa"></a>
+<a href="https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4"><img src="docs/images/drive.webp" width="100%" alt="Driving in Zürich and on the Klausen Pass, a comparison with a photo, and sun, rain, fog and snow in one drive, recorded in Assetto Corsa"></a>
 
 [Watch in full quality](https://github.com/mrpanda-bamboo/irlmap/releases/latest/download/irlmap.mp4) (4K, 60 fps)
 
@@ -21,14 +21,29 @@ Pick a road or a whole town on the map, press build, and drive it.
 
 irlmap downloads open Swiss map data, builds the terrain, roads, bridges, houses and trees from it, and writes a finished Assetto Corsa track. No 3D modelling, no track editor.
 
-| Built from the map | In the game |
-| --- | --- |
-| ![Map with a road selected](docs/images/create.jpg) | ![The Hardbrücke in Zürich](docs/images/zurich.jpg) |
-| ![Library with the finished track](docs/images/library.jpg) | ![The road from Glarus to Netstal](docs/images/country.jpg) |
+### Real life and in the game
 
-| Basel, Mittlere Brücke | Klausen Pass |
+![The Mittlere Brücke in Basel: photo and game](docs/images/compare_basel.jpg)
+
+![A hairpin of the Klausen Pass: photo and game](docs/images/compare_klausen.jpg)
+
+### On the road
+
+| | |
 | --- | --- |
-| ![The Mittlere Brücke in Basel](docs/images/basel.jpg) | ![The Klausen Pass](docs/images/pass.jpg) |
+| ![On the Hardbrücke in Zürich](docs/images/zurich.jpg) | ![Climbing the Klausen Pass](docs/images/pass.jpg) |
+| ![The Hardbrücke over the railway, from above](docs/images/bridge.jpg) | ![The hairpins of the Klausen Pass from a drone](docs/images/drone.jpg) |
+| ![A street in Bern](docs/images/bern.jpg) | ![Traffic on the Hardbrücke](docs/images/traffic.jpg) |
+
+Sun, rain, fog and snow, on the same bridge:
+
+![The same drive in sun, rain, fog and snow](docs/images/weather.jpg)
+
+### From the map to the track
+
+| Pick a place | Drive it |
+| --- | --- |
+| ![Map with a road selected](docs/images/create.jpg) | ![Library with the finished track](docs/images/library.jpg) |
 
 ## What it builds
 
@@ -114,7 +129,7 @@ The code is under the [MIT licence](LICENSE). Tracks you build contain data with
 - Roads and objects: © OpenStreetMap contributors, ODbL
 - Distant terrain: Mapzen Terrain Tiles on AWS Open Data
 
-The photo of Basel in the film is by Norbert Aepli ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:2015-10-04_Basel_0211.JPG), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), cropped.
+The photos in the comparisons, both cropped: Basel by Norbert Aepli ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:2015-10-04_Basel_0211.JPG), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) and the Klausen Pass by Julian Peter ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Klausenpass.jpg), [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)).
 
 Some road and rock textures are read from your own Assetto Corsa installation and end up in the finished track. They belong to Kunos Simulazioni, so **do not publish built tracks that contain them**.
 

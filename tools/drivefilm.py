@@ -9,7 +9,16 @@ takes. scene.json: {"track", "car", "skin", "traffic", "time" (minutes), "weathe
   "cars": [[lane, metres ahead of the start], [lane, x, y], ...], "pass": true (overtakes),
   "path": [[x, y, z], ...] with "gap" (m between its points) and "stop": [x, y] instead of a lane,
   "cam": "chase" | "front" | "side" | "low" | "cockpit" | "hood" | "fixed", "pos": [x, y, z], "look": [x, y, z], "fov": 50}}}
-"still": only four pictures of the scene, to judge it first. Frames: %TEMP%/irlmap_film/<name>/f00000.jpg"""
+Several cameras from one drive (the game starts once): "views": [{"name", "at": s after the start, "seconds", "speed": recorded
+moments per picture (2 = twice as fast), + everything about the camera}], frames then in <name>_<view>. More cameras:
+  "orbit" (drone): "angle", "dist", "high" and "over", each a number or [from, to]: degrees round the car (0 behind, 90 right,
+      180 in front), metres away, metres up, metres above the car it looks at; "calm": how slowly it follows a turn
+  "mount" (fixed to the car): "eye" and "aim" = [left, up, ahead] in metres
+  "fly": "pos" to "pos2", looks at the car, or from "look" to "look2"
+  "weather": [[seconds, kind], ...] changes the weather on the way (kinds of irlmap/weather.py)
+"still": only four pictures of every camera, to judge them first. Frames: %TEMP%/irlmap_film/<name>/f00000.jpg;
+way.txt: places of all cars per recorded moment, drive.txt: rpm, gas, gear, km/h of the own car (for the sound).
+tools/filmcheck.py judges the drive by these numbers."""
 
 import json
 import re
@@ -65,7 +74,7 @@ local function traffic()
   end
   if #q > 0 then io.save(LIVE, JSON.stringify({ active = #q, scene = { id = 1, cars = q, glide = true } })) end
 end
-local shift, sent, stopped = 0, false, false
+local shift, sent, stopped = C.left or 0, false, false
 local i0 = li
 local st, stT, t, ctl, started = 'wait', 0, 0, nil, false
 local f0, cam, k, busy, drawn = 0, nil, 0, false, 0
@@ -76,7 +85,7 @@ local function drive()
   local b, bi = 1e18, li
   for q = li - 3, li + 12 do local d = lane[idx(q)]:distance(car.position) if d < b then b, bi = d, idx(q) end end
   li = bi
-  local ahead = idx(li + math.max(GAP < 4 and math.ceil(3.2 / GAP) or 2, math.floor(car.speedKmh / 3.6 * 0.75 / GAP) + 1))
+  local ahead = idx(li + math.max(GAP < 4 and math.ceil(3.2 / GAP) or 2, math.floor(car.speedKmh / 3.6 * (C.ahead or 0.75) / GAP) + 1))
   local along = (lane[idx(ahead + 1)] - lane[idx(ahead - 1)]):normalize()
   local side = car.look:clone():cross(car.up)
   local slow, coming = false, false
@@ -91,9 +100,13 @@ local function drive()
       end
     end
   end
-  shift = shift + ((slow and not coming and 3.3 or 0) - shift) * math.min(1, ac.getDeltaT() * 1.6)
+  shift = shift + ((slow and not coming and 3.3 or C.left or 0) - shift) * math.min(1, ac.getDeltaT() * 1.6)
   local tgt = lane[ahead] - vec3(-along.z, 0, along.x) * shift - car.position
-  ctl.steer = math.max(-1, math.min(1, math.atan2(tgt:dot(side), tgt:dot(car.look)) * 2.2))
+  -- "hold": how hard it is pulled back onto its lane (looking ahead alone cuts the corner of a hairpin)
+  local w1, w2 = lane[idx(li - 1)], lane[idx(li + 1)]
+  local wd = (w2 - w1):normalize()
+  local e = (car.position - lane[li]):dot(vec3(-wd.z, 0, wd.x)) + shift
+  ctl.steer = math.max(-1, math.min(1, math.atan2(tgt:dot(side), tgt:dot(car.look)) * 2.2 - e * (C.hold or 0) * math.min(1, 36 / math.max(1, car.speedKmh))))
   local vt = C.kmh or 60
   for q = 1, 12 do vt = math.min(vt, ((L.v or {})[idx(li + q)] or 999) * (C.push or 1.25) + q * 2) end
   for q = 1, ac.getSim().carsCount - 1 do
@@ -121,7 +134,14 @@ local function drive()
   ctl.gas = math.max(0, math.min(1, (vt - v) * 0.1))
   ctl.brake = v > vt + 3 and math.min(1, (v - vt) * 0.06) or 0
 end
-local function camera(p, l, u, heading)
+local V, vi = C.views[1], 1
+local function along(x, f, d)       -- a number, or [from, to] of the view
+  if x == nil then return d end
+  if type(x) == 'table' then return x[1] + (x[2] - x[1]) * f end
+  return x
+end
+local function camera(p, l, u, heading, f)
+  local C = V
   local s = vec3(-heading.z, 0, heading.x)
   local from, to, up = nil, nil, vec3(0, 1, 0)
   if C.cam == 'front' then from, to = p + heading * 7.5 + s * 1.6 + up * 0.75, p + up * 0.55
@@ -139,12 +159,22 @@ local function camera(p, l, u, heading)
       while w < math.abs(C.aim) do w = w + lane[idx(i + st2)]:distance(lane[idx(i)]) i = i + st2 end
       to = lane[idx(i)] + up * 0.8
     else to = p + up * 0.5 end
+  elseif C.cam == 'orbit' then
+    local a = math.rad(along(C.angle, f, 0))
+    from = p + (s * math.sin(a) - heading * math.cos(a)) * along(C.dist, f, 8) + up * along(C.high, f, 2)
+    to = p + up * along(C.over, f, 0.6) + heading * along(C.lead, f, 0)
+  elseif C.cam == 'mount' then
+    local e, a, c = C.eye, C.aim, car.position
+    from, to, up = c + car.side * e[1] + car.up * e[2] + car.look * e[3], c + car.side * a[1] + car.up * a[2] + car.look * a[3], car.up:clone()
+  elseif C.cam == 'fly' then
+    local function at(a, b) b = b or a return vec3(a[1] + (b[1] - a[1]) * f, a[3] + (b[3] - a[3]) * f, -(a[2] + (b[2] - a[2]) * f)) end
+    from, to = at(C.pos, C.pos2), C.look and at(C.look, C.look2) or p + up * along(C.over, f, 0.6)
   elseif C.cam == 'fixed' then from, to = vec3(C.pos[1], C.pos[3], -C.pos[2]), vec3(C.look[1], C.look[3], -C.look[2])
   else from, to = p - heading * (C.back or 6.2) + up * (C.high or 1.75), p + heading * 6 + up * 0.8 end
   cam.transform.position = from
   cam.transform.look = to and (to - from):normalize() or l
   cam.transform.up = up
-  cam.fov, cam.ownShare = C.fov or 50, 1
+  cam.fov, cam.ownShare = along(C.fov, f, 50), 1
 end
 function script.update(dt)
   dt = dt or 0
@@ -163,16 +193,32 @@ function script.update(dt)
   elseif st == 'drive' then
     drive()
     if stT > (C.skip or 3) and f0 == 0 then f0 = sim.replayFrames end
-    if stT > (C.skip or 3) + C.seconds + 1 then
+    if stT > (C.skip or 3) + C.seconds + 2 then
       io.save(out .. '/replay.txt', f0 .. ' ' .. sim.replayFrames .. ' ' .. sim.replayFrameMs)
       ac.tryToToggleReplay(true, 5)
       stage('replay')
     end
   end
 end
+-- Weather that changes on the way: the sky by a weather script of the film (main), rain, snow and wet asphalt from here.
+local rain, snow, wet, wetNow, setWet, skyNow = 0, 0, 0, -1, nil, nil
+%RAIN%
+local function weather(s)
+  local w = V.weather
+  if not w then return end
+  local a, b, f = w[1], w[1], 0
+  for q = 1, #w - 1 do
+    if s >= w[q][1] then a, b, f = w[q], w[q + 1], math.min(1, (s - w[q][1]) / math.max(0.01, w[q + 1][1] - w[q][1])) end
+  end
+  ac.store('.irlmap_film_a', a[2]) ac.store('.irlmap_film_b', b[2]) ac.store('.irlmap_film_f', f)
+  local now = string.format('%d %d %.4f', a[2], b[2], f)
+  if now ~= skyNow then skyNow = now ac.store('.irlmap_film_now', now) io.save(ac.getFolder(ac.FolderID.ExtRoot) .. '/weather/irlmap_film/now.txt', now) end
+  rain, snow, wet = a[3] + (b[3] - a[3]) * f, a[4] + (b[4] - a[4]) * f, a[5] + (b[5] - a[5]) * f
+  if setWet and math.abs(wet - wetNow) > 0.004 then wetNow = wet setWet(wet) end
+end
 -- The replay stands still while the pictures are made (it would run on between placing it and taking the picture: the
 -- cars jumped back and forth). First every recorded moment is read once, then the camera's way is made from them, smoothed.
-local way, r, asked, last = {}, 0, false, 0
+local way, own, r, asked, last = {}, {}, 0, false, 0
 local function mean(key, at, width)
   local sum, w = vec3(), 0
   for q = math.max(1, math.floor(at - 3 * width)), math.min(#way, math.ceil(at + 3 * width)) do
@@ -200,29 +246,38 @@ function script.frame()
     local others = {}
     for q = 1, sim.carsCount - 1 do local o = ac.getCar(q).position others[q] = string.format('%.4f %.4f %.4f', o.x, o.y, o.z) end
     way[#way + 1] = { p = car.position:clone(), l = car.look:clone(), u = car.up:clone(), o = table.concat(others, ' ') }
+    own[#own + 1] = string.format('%.0f %.3f %d %.2f %.4f', car.rpm, car.gas, car.gear, car.speedKmh, car.brake)
     r, drawn = r + 1, 0
     if r > last - first then
       local t2 = {}
       for q, w in ipairs(way) do t2[q] = string.format('%.4f %.4f %.4f ', w.p.x, w.p.y, w.p.z) .. w.o end
       io.save(out .. '/way.txt', table.concat(t2, '\n'))
+      io.save(out .. '/drive.txt', table.concat(own, '\n'))
     end
     return
   end
   -- one recorded moment per picture: between two moments the game draws the cars where they were at the first one, while
   -- the camera moved on (they jumped back and forth). The film runs at 0.9 of the real speed.
-  local at = f0 + k * (C.step or 1)
+  local n = math.floor(V.seconds * %FPS% + 0.5)               -- pictures of this view
+  local kk = k * (C.still and math.max(1, math.floor(n / 4)) or 1)
+  local at = math.min(last, f0 + math.floor((V.at or 0) * %FPS% + 0.5) + kk * (V.speed or 1))
   ac.setReplayPosition(at, 0)
   local i = at - first + 1
-  local h = mean('l', i, C.calm or 14)
+  local h = mean('l', i, V.calm or 14)
   h.y = 0
-  camera(mean('p', i, C.near or 3), mean('l', i, 3):normalize(), mean('u', i, 3):normalize(), h:normalize())
-  if drawn < (k == 0 and 200 or C.draws or 3) then return end
+  weather(kk / %FPS%)
+  if vK then vK = kk / %FPS% end
+  camera(mean('p', i, V.near or 3), mean('l', i, 3):normalize(), mean('u', i, 3):normalize(), h:normalize(), kk / math.max(1, n - 1))
+  if drawn < (k == 0 and (V.weather and 500 or vi == 1 and 200 or 90) or C.still and V.weather and 400 or V.draws or 3) then return end
   busy = true
   local x = car.position:clone()
-  ac.makeScreenshot(string.format('%s/f%05d.jpg', out, k), ac.ScreenshotFormat.JPG, function()
-    if x:distance(car.position) > 0.0005 then io.save(out .. '/error.txt', 'moved at ' .. k) end
+  ac.makeScreenshot(string.format('%s/f%05d.jpg', V.out, k), ac.ScreenshotFormat.JPG, function()
+    if x:distance(car.position) > 0.0005 then io.save(out .. '/error.txt', 'moved at ' .. V.name .. ' ' .. k) end
     busy, drawn, k = false, 0, k + 1
-    if k * (C.step or 1) >= C.seconds * %FPS% then io.save(out .. '/done.txt', tostring(k)) ac.shutdownAssettoCorsa() end
+    if kk + (C.still and math.max(1, math.floor(n / 4)) or 1) >= n then
+      if vi < #C.views then vi, k = vi + 1, 0 V = C.views[vi]
+      else io.save(out .. '/done.txt', tostring(vi)) busy = true ac.shutdownAssettoCorsa() end
+    end
   end)
 end
 """
@@ -237,6 +292,83 @@ def _set(path, pairs):
     return old
 
 
+CONTROLLER = r"""
+local input = ac.ConditionsSet()
+local function set()
+  local a, b = ac.load('.irlmap_film_a'), ac.load('.irlmap_film_b')
+  input.currentType = tonumber(a) or ac.getInputWeatherType()
+  input.upcomingType = tonumber(b) or input.currentType
+  input.transition = tonumber(ac.load('.irlmap_film_f')) or 0
+  input.temperatures = ac.getInputTemperatures()
+  input.wind = ac.getInputWind()
+  input.trackState = ac.getInputTrackState()
+  input.humidity, input.pressure = 0.5, 101325
+  ac.setConditionsSet2(input)
+end
+set()
+function script.update(dt) set() end
+"""
+
+
+SKY = r"""  local film = tostring(ac.load('.irlmap_film_now') or io and io.load(ac.getFolder(ac.FolderID.ExtRoot) .. '/weather/irlmap_film/now.txt') or ''):split(' ')
+  if #film >= 3 then
+    s.currentType, s.upcomingType, s.transition = tonumber(film[1]), tonumber(film[2]), tonumber(film[3])
+    if film[1] ~= FilmSky then FilmSky = film[1] ac.log('irlmap film sky ' .. film[1] .. ' ' .. tostring(ac.load('.irlmap_film_now'))) end
+  end
+"""
+
+
+def _sky(folder):
+    """A copy of the game's weather script that also works while the replay is paused (the original stands still then)."""
+    shutil.rmtree(folder / "irlmap_film", ignore_errors=True)
+    shutil.copytree(folder / "base", folder / "irlmap_film")
+    for name, old, new in (("weather.lua", "local gameDT = Sim.dt", "local gameDT = Sim.dt > 0 and Sim.dt or 0.0015"),
+                           ("src/consts.lua", "TimelapsyCloudSpeed = true", "TimelapsyCloudSpeed = false"),
+                           ("src/consts.lua", "SmoothTransition = true", "SmoothTransition = false"),
+                           # snow in daylight, not in blue dusk
+                           ("src/conditions_converter.lua", "cloudsDensity = 0.8, tint = rgb(0.4, 0.7, 1.0), snow = 1", "cloudsDensity = 0.45, tint = rgb(0.86, 0.93, 1.0), snow = 1"),
+                           ("src/conditions_converter.lua", "cloudsDensity = 0.5, tint = rgb(0.6, 0.8, 1.0), snow = 0.5", "cloudsDensity = 0.35, tint = rgb(0.88, 0.94, 1.0), snow = 0.5"),
+                           # (a replay brings its own recorded weather: the film's comes after it)
+                           ("src/conditions_converter.lua", "  ac.getConditionsSetTo(s)\n", "  ac.getConditionsSetTo(s)\n" + SKY)):
+        f = folder / "irlmap_film" / name
+        t = f.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        if t.count(old) != 1:
+            raise SystemExit(f"the game's {name} has changed: '{old}' not found")
+        f.write_bytes(t.replace(old, new).encode("utf-8"))
+
+
+def _rain():
+    """The rain, snow and wet asphalt of the irlmap_weather app, as a part of the probe: their strength changes on the way,
+    and the drops fall with the film, not with the time a picture takes."""
+    t = (ROOT / "irlmap/acapp/irlmap_weather/irlmap_weather.lua").read_text(encoding="utf-8")
+    wetting = t[t.index("  local function wetten("):t.index("  local k = 1 - 0.2 * wet")]
+    drops = t[t.index("local open, fall, sideways"):t.index("local chk, want")]
+    drops = drops.replace("  pass.values.gFall = fall", "  pass.values.gSnow = snow > 0 and 1 or 0\n  pass.values.gFall = drawnAt() * (snow > 0 and 1.3 or 8.5)")
+    drops = drops.replace("if open < 0.02 then return end", "if math.max(rain, snow) < 0.01 then return end")
+    if "drawnAt()" not in drops or "snow) < 0.01" not in drops:
+        raise SystemExit("irlmap_weather.lua has changed: tools/drivefilm.py no longer finds its parts")
+    return ("local vK = 0\nlocal function drawnAt() return vK end\n" + wetting +
+            "setWet = function(w)\n  if w <= 0 then return end\n"
+            "  wetten('{ material:road_? & ! material:road_gravel, material:pave_? }', 1 - 0.2 * w, 0.12 + 0.5 * w, 25 + 120 * w, w)\nend\n" + drops)
+
+
+def _views(c, out):
+    """The cameras of a scene, each with everything the scene itself says."""
+    from irlmap import weather
+    base = {k: v for k, v in c.items() if k not in ("views", "cars", "path")}
+    views = []
+    for v in c.get("views") or [{}]:
+        v = {**base, "at": 0, "seconds": c["seconds"], **v}
+        v["name"] = v.get("name", "")
+        v["out"] = (out.with_name(f"{out.name}_{v['name']}") if v["name"] else out).as_posix()
+        if isinstance(v.get("weather"), list):
+            v["weather"] = [[s, weather.KINDS[k][1], *weather.KINDS[k][3:6]] for s, k in v["weather"]]
+        else:
+            v.pop("weather", None)
+        views.append(v)
+    return views
+
+
 def main(scene_file, name, still=None):
     if ac.is_running():
         raise SystemExit("Assetto Corsa is running: not touched")
@@ -247,15 +379,20 @@ def main(scene_file, name, still=None):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     c["out"] = out.as_posix()
-    if still:
-        c["step"] = max(int(c["seconds"] * FPS / 4), 1)
+    c["still"] = bool(still)
+    c["views"] = _views(c, out)
+    for v in c["views"]:
+        if v["name"]:
+            shutil.rmtree(v["out"], ignore_errors=True)
+            Path(v["out"]).mkdir(parents=True)
+    changing = any(v.get("weather") for v in c["views"])
     (out / "scene.json").write_text(json.dumps(c), encoding="utf-8")
     ac.QUIET = True
     app = ac.ac_root() / "apps" / "lua" / "irlmap_probe"
     app.mkdir(parents=True, exist_ok=True)
     (app / "manifest.ini").write_text("[ABOUT]\nNAME = irlmap probe\n\n[CORE]\nLAZY = NONE\n\n"
                                       "[SIM_CALLBACKS]\nFRAME_BEGIN = frame\n", encoding="utf-8")
-    (app / "irlmap_probe.lua").write_text(PROBE.replace("%CFG%", (out / "scene.json").as_posix()).replace("%FPS%", str(FPS)),
+    (app / "irlmap_probe.lua").write_text(PROBE.replace("%RAIN%", _rain() if changing else "").replace("%CFG%", (out / "scene.json").as_posix()).replace("%FPS%", str(FPS)),
                                           encoding="utf-8")
     race, replay = ac.cfg_dir() / "race.ini", ac.cfg_dir() / "replay.ini"
     backup = race.read_bytes() if race.exists() else None
@@ -269,6 +406,14 @@ def main(scene_file, name, still=None):
     assists = ac.cfg_dir() / "assists.ini"
     old_assists = assists.read_bytes() if assists.exists() else None
     was_vr, proc = ac.vr_mode(), None
+    control = ac.ac_root() / "extension" / "weather-controllers" / "irlmap_film"
+    if changing:
+        control.mkdir(parents=True, exist_ok=True)
+        (control / "manifest.ini").write_text("[ABOUT]\nNAME = irlmap film\nAUTHOR = irlmap\nVERSION = 1.0\n", encoding="utf-8")
+        (control / "controller.lua").write_text(CONTROLLER, encoding="utf-8")
+        _sky(ac.ac_root() / "extension" / "weather")
+    sky = ac.cfg_dir() / "extension" / "weather_fx.ini"
+    old_sky = sky.read_bytes() if sky.exists() else None
     skins = next(([s["id"] for s in q["skins"]] for q in ac.cars() if q["id"] == c["car"]), [""])
     try:
         if smoke:
@@ -283,6 +428,15 @@ def main(scene_file, name, still=None):
             shots.with_suffix(".ini.irlmap-backup").write_bytes(old_shots)
         shots.write_text(f"[WINDOWS_IMAGING_COMPONENT]\nQUALITY=95\n\n[ACCUMULATION_AA]\nRESOLUTION_MULTIPLIER=1\nSHARPENING=0\n"
                          f"ITERATIONS={c.get('samples', 16)}\nSAVE_DELAY=0\n", encoding="utf-8")
+        if changing:
+            t = (old_sky or b"").decode("utf-8")
+            t = re.sub(r"(?m)^IMPLEMENTATION=.*\r?\n", "", t)
+            sky.write_bytes((t.replace("[BASIC]", "[BASIC]\nIMPLEMENTATION=irlmap_film", 1) if "[BASIC]" in t
+                             else t + "\n[BASIC]\nIMPLEMENTATION=irlmap_film\n").encode("utf-8"))
+        if changing:                        # (only race.ini names it, and that is put back)
+            from irlmap import weather
+            plain = weather.race_ini
+            weather.race_ini = lambda name: plain(name).replace("CONTROLLER=base", "CONTROLLER=irlmap_film")
         proc = ac.launch(c["track"], c["car"], c.get("skin") or skins[0], keyboard=True, vr=False,
                          session={"wind": 0, "time_mult": 0},    # (clouds, sun and shadows stand still)
                          time_of_day_min=c.get("time", 14 * 60), weather=c.get("weather", "clear"), 
@@ -295,11 +449,20 @@ def main(scene_file, name, still=None):
             if proc.poll() is not None:
                 break
             time.sleep(1)
-        print(f"{len(list(out.glob('f*.jpg')))} pictures in {time.time() - t0:.0f} s", flush=True)
+        print(f"{sum(len(list(Path(v['out']).glob('f*.jpg'))) for v in c['views'])} pictures in {time.time() - t0:.0f} s", flush=True)
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
+        log = ac.cfg_dir().parent / "logs" / "custom_shaders_patch.log"
+        if log.exists():
+            shutil.copy(log, out / "csp.log")
         shutil.rmtree(app, ignore_errors=True)
+        shutil.rmtree(control, ignore_errors=True)
+        shutil.rmtree(ac.ac_root() / "extension" / "weather" / "irlmap_film", ignore_errors=True)
+        if changing and old_sky is not None:
+            sky.write_bytes(old_sky)
+        elif changing:
+            sky.unlink(missing_ok=True)
         (ac.ac_root() / "apps" / "lua" / "irlmap_traffic" / "live.json").unlink(missing_ok=True)
         if backup is not None:
             race.write_bytes(backup)

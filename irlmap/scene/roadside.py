@@ -164,11 +164,13 @@ def build(roads, index, ground, building_rings, paved=None, log=print, osm_ways=
         if r.paved is not None:
             keep = keep & ~r.paved
         ok = keep & ~village & (flare < 0.05)
+        # (a few barns on a pass road are no village; a mapped footway is built anywhere)
+        town = r.urban if r.urban is not None and len(r.urban) == len(r.pts) and not r.sidewalk else np.ones(len(r.pts), bool)
         for side in (-1.0, 1.0):
             out = side * left
             edge_z = R.section(roads, index, ri, np.arange(len(r.pts)), np.array([side]))[1][:, 0]
             if _wants_walk(r, side):
-                walk_m += _sidewalk(mesh, roads, index, ri, r, out, d, s, edge_z, keep, ground, grid, cell, ends, trams)
+                walk_m += _sidewalk(mesh, roads, index, ri, r, out, d, s, edge_z, keep & town, ground, grid, cell, ends, trams)
             offs = r.hw + np.array([VERGE[0], 0.5 * (VERGE[0] + VERGE[1]), VERGE[1]])
             ring = r.pts[:, None, :] + out[:, None, :] * offs[None, :, None]       # (n, 3, 2)
             flat = ring.reshape(-1, 2)

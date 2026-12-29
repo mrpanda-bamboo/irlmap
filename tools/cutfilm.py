@@ -1,10 +1,14 @@
 """Cuts the film from the pictures of tools/drivefilm.py:
 
-    py tools/cutfilm.py <edit.json> <out.mp4> [w=3840]
+    py tools/cutfilm.py <edit.json> <out.mp4> [w=3840] [sound=<wav of tools/filmsound.py>] [still=1]
 
 edit.json: {"ui": folder of the launcher pictures, "photo": {"file", "by"}, "shots": [
   {"scene": name, "from": s, "seconds": s, "text": "...", "zoom": [1.0, 1.05]}, {"launcher": 3.2, "text": "..."},
   {"split": scene, "seconds": 9, "text": "..."}, {"still": [files], "seconds": 4, "text"}, {"end": 3}]}
+  {"words": ["REAL ROADS.", ...], "seconds": 2} (on black), {"logo": 1.5}; "labels": [[s, "Sun"], ...] change on the way;
+  a split may have its own "photo": {"file", "by", "at": [x, y], "box": [x0, y0, x1, y1] (part of the photo)} and shows the
+  moving scene with "from".
+still=1: a rough cut; where only the four trial pictures of a scene exist, they stand for it.
 Pictures are made on several cores and piped to ffmpeg in order (60 per second)."""
 
 import json
@@ -22,6 +26,7 @@ FPS = 60
 FRAMES = Path(tempfile.gettempdir()) / "irlmap_film"
 W = next((int(a[2:]) for a in sys.argv if a.startswith("w=")), 3840)
 H = W * 9 // 16
+ROUGH = "still=1" in sys.argv
 U = W / 3840
 
 
@@ -114,11 +119,19 @@ def launcher(ui, t, n):
     return im
 
 
-def split(photo, game, by, t, n):
+@lru_cache(2)
+def photo_part(file, box):
+    im = Image.open(file).convert("RGB")
+    return im.crop([round(v * im.size[k % 2]) for k, v in enumerate(box)]) if box else im
+
+
+def split(ph, game, t, n):
     """The photo on the left, the game on the right, from the same place; the line sweeps."""
-    z = 1.0 + 0.06 * ease(t / n)
-    at = (0.30, 0.40)
-    a, b = fit(picture(photo), z, at), fit(picture(game), z, at)
+    z = 1.0 + ph.get("zoom", 0.06) * ease(t / n)
+    at, by = ph.get("at", (0.30, 0.40)), ph["by"]
+    a, b = fit(photo_part(ph["file"], tuple(ph.get("box", ()))), z, at), fit(picture(game), z, at)
+    if ph.get("lift"):
+        b = lift(b, ph["lift"])
     f = t / n
     way = ((0.05, 1.0), (0.26, 0.5), (0.36, 0.5), (0.52, 0.04), (0.68, 0.04), (0.88, 0.5), (1.01, 0.5))   # (time, line)
     x = 1.0
@@ -170,6 +183,59 @@ def fuel(im, t, n):
     return im
 
 
+def words(lines, t, n):
+    """Big words on black, one after the other; they come in fast and drift a little."""
+    im = Image.new("RGB", (W, H))
+    k = min(int(t / n * len(lines)), len(lines) - 1)
+    m = n / len(lines)
+    u = t - k * m
+    a = min(ease(u / 0.10), ease((m - u) / 0.16))
+    size = 250 * (1.10 - 0.07 * ease(u / 0.35) - 0.03 * (1 - u / m))
+    d = ImageDraw.Draw(im)
+    f = ImageFont.truetype("C:/Windows/Fonts/seguibl.ttf", max(int(size * U), 1))
+    d.text((W / 2, H / 2), lines[k], font=f, fill=(int(255 * a),) * 3, anchor="mm")
+    return im
+
+
+def logo(t, n):
+    im = Image.new("RGB", (W, H))
+    a = min(ease(t / 0.05), ease((n - t) / 0.12))
+    s = int(560 * U * (1.12 - 0.12 * ease(t / 0.5) + 0.03 * t / n))
+    pic = Image.open(Path(__file__).resolve().parents[1] / "irlmap/web/static/icon-512.png").convert("RGBA").resize((s, s), Image.LANCZOS)
+    im.paste(pic, (W // 2 - s // 2, int(900 * U) - s // 2), pic)
+    ImageDraw.Draw(im).text((W / 2, 1500 * U), "irlmap", font=font(230), fill=(255, 255, 255), anchor="ms")
+    im = Image.blend(Image.new("RGB", (W, H)), im, a)
+    flash = max(0.0, 1 - t / 0.14)
+    return Image.blend(im, Image.new("RGB", (W, H), (255, 255, 255)), flash * 0.85) if flash else im
+
+
+def label(im, items, t, n):
+    """The name of what one sees now, changing on the way (top left)."""
+    for k, (at, text) in enumerate(items):
+        until = items[k + 1][0] if k + 1 < len(items) else n
+        if at <= t < until:
+            a = min(ease((t - at) / 0.18), ease((until - t) / 0.18))
+            lay = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(lay)
+            f = ImageFont.truetype("C:/Windows/Fonts/seguibl.ttf", int(190 * U))
+            d.text((170 * U, 300 * U), text, font=f, fill=(255, 255, 255, int(255 * a)), anchor="lm",
+                   stroke_width=max(int(3 * U), 1), stroke_fill=(0, 0, 0, int(90 * a)))
+            im.paste(lay, (0, 0), lay)
+    return im
+
+
+def shot_picture(scene, s, t):
+    """The file of a scene at t seconds of the shot. In a rough cut the four trial pictures share the shot."""
+    folder = FRAMES / scene
+    if ROUGH and not (folder / "f00010.jpg").exists():
+        have = sorted(folder.glob("f*.jpg"))
+        return str(have[min(int(t / s["seconds"] * len(have)), len(have) - 1)])
+    k = int(round((s.get("from", 0) + t) * FPS))
+    if "hold" in s:                     # the picture stands still from there on
+        k = min(k, int(s["hold"] * FPS))
+    return str(folder / f"f{k:05d}.jpg")
+
+
 def end(t, n):
     im = Image.new("RGB", (W, H), (13, 14, 17))
     logo = Image.open(Path(__file__).resolve().parents[1] / "irlmap/web/static/icon-512.png").convert("RGBA")
@@ -185,25 +251,30 @@ def end(t, n):
 
 def frame(job):
     e, s, t = job
-    n = s.get("launcher") or s.get("end") or s["seconds"]
+    n = s.get("launcher") or s.get("end") or s.get("logo") or s["seconds"]
+    if "words" in s:
+        return words(s["words"], t, n).tobytes()
+    if "logo" in s:
+        return logo(t, n).tobytes()
     if "launcher" in s:
         im = launcher(e["ui"], t, n)
     elif "end" in s:
         return end(t, n).tobytes()
     elif "split" in s:
-        im = split(e["photo"]["file"], str(sorted((FRAMES / s["split"]).glob("f*.jpg"))[-1]), e["photo"]["by"], t, n)
+        game = shot_picture(s["split"], s, t) if "from" in s else str(sorted((FRAMES / s["split"]).glob("f*.jpg"))[-1])
+        im = split(s.get("photo") or e["photo"], game, t, n)
     elif "still" in s:
         k = min(int(t / n * len(s["still"])), len(s["still"]) - 1)
         im = fit(picture(s["still"][k]), 1 + 0.04 * (t / n), s.get("at", (0.5, 0.5)))
     else:
-        k = int(round((s.get("from", 0) + t) * FPS))
-        if "hold" in s:                     # the picture stands still from there on
-            k = min(k, int(s["hold"] * FPS))
         z = s.get("zoom", [1, 1])
-        im = fit(picture(str(FRAMES / s["scene"] / f"f{k:05d}.jpg")), z[0] + (z[1] - z[0]) * t / n)
-        im = lift(im, s.get("lift", e.get("lift", 1.0)))
+        im = fit(picture(shot_picture(s["scene"], s, t)), z[0] + (z[1] - z[0]) * t / n)
+        g = s.get("lift", e.get("lift", 1.0))
+        im = lift(im, float(np.interp(t, *zip(*g))) if isinstance(g, list) else g)
         if "fuel" in s:                     # from this second on the panel fills up
             im = fuel(im, t - s["fuel"], n - s["fuel"])
+    if "labels" in s:
+        im = label(im, s["labels"], t, n)
     im = caption(im, s.get("text", ""), fade(t, n), "pill" if "launcher" in s else s.get("small", ""))
     return im.tobytes()
 
@@ -212,10 +283,11 @@ def main(edit, out):
     e = json.loads(Path(edit).read_text(encoding="utf-8"))
     jobs = []
     for s in e["shots"]:
-        n = s.get("launcher") or s.get("end") or s["seconds"]
+        n = s.get("launcher") or s.get("end") or s.get("logo") or s["seconds"]
         jobs += [(e, s, k / FPS) for k in range(round(n * FPS))]
+    sound = next((a[6:] for a in sys.argv if a.startswith("sound=")), None)
     ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
-                           "-i", "-", "-c:v", "libx264", "-preset", "slow", "-crf", str(e.get("crf", 17)), "-pix_fmt", "yuv420p",
+                           "-i", "-", *(["-i", sound, "-c:a", "aac", "-b:a", "256k"] if sound else []), "-c:v", "libx264", "-preset", "slow", "-crf", str(26 if ROUGH else e.get("crf", 17)), "-pix_fmt", "yuv420p",
                            "-movflags", "+faststart", str(out)], stdin=subprocess.PIPE)
     with ProcessPoolExecutor(8) as pool:       # (a window of pictures at a time: they are 25 MB each)
         for k in range(0, len(jobs), 64):

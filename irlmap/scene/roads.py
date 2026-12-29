@@ -147,6 +147,8 @@ class Road:
         return self.z[sel, None] - cam * np.abs(o) + bk * o + tl * np.clip(off, -self.hw - 6.0, self.hw + 6.0)
 
 
+VILLAGE_HOUSES = 6     # fewer houses along a stretch: a hamlet or some barns on a pass road, no built-up area
+VILLAGE_SPACING = 40.0 # ... and at least one house per so many metres of road
 URBAN_REACH = 14.0     # a building wall this close to the road edge: built-up area (as roadside.VILLAGE)
 SPEED_NAMED = {"CH:urban": 50, "CH:rural": 80, "CH:motorway": 120, "CH:trunk": 100, "walk": 7,
                "CH:living_street": 20, "CH:zone30": 30, "CH:zone20": 20}
@@ -185,24 +187,37 @@ def speed_limit(r) -> np.ndarray:
     return np.where(urban, 50.0, 80.0)
 
 
+def _village(line, houses, size):
+    """Enough houses along this stretch of road for a built-up area?"""
+    lo, hi = line.min(axis=0) - 60, line.max(axis=0) + 60
+    near = np.flatnonzero(((houses > lo) & (houses < hi)).all(axis=1))
+    n = sum(1 for k in near if np.min(np.linalg.norm(line - houses[k], axis=1)) < size[k] + URBAN_REACH + 6.0)
+    length = float(np.sum(np.linalg.norm(np.diff(line, axis=0), axis=1)))
+    return n >= max(VILLAGE_HOUSES, length / VILLAGE_SPACING)
+
+
 def mark_urban(roads, building_rings, min_run=120.0, gap=150.0):
     """Road.urban per point: houses within URBAN_REACH of the edge, as stretches (gaps up to `gap` m
-    between houses stay built-up, lone houses shorter than `min_run` m do not count). Whole streets
+    between houses stay built-up, lone houses shorter than `min_run` m do not count, nor stretches with
+    only a few houses, `_village`). Whole streets
     are handled in driving order, so a village does not end where an OSM piece ends."""
     from .roadside import _building_grid, _nearest_building
     grid, cell = _building_grid(building_rings)
     for r in roads:
         r.urban = np.isfinite(_nearest_building(r.pts, grid, cell, URBAN_REACH + r.hw)) if len(r.pts) else None
+    houses = np.array([np.mean(ring, axis=0) for ring in building_rings], float).reshape(-1, 2)
+    size = np.array([np.max(np.linalg.norm(np.asarray(ring) - c, axis=1)) for ring, c in zip(building_rings, houses)])
     count = 0
     for chain in chains(roads):
         parts = [roads[ri].urban[::-1] if rev else roads[ri].urban for ri, rev in chain]
         u = np.concatenate(parts).copy()
+        line = np.concatenate([roads[ri].pts[::-1] if rev else roads[ri].pts for ri, rev in chain])
         gap_n, run_n = int(gap / STEP), int(min_run / STEP)
         for run in _runs(~u):                       # close short gaps inside the village
             if run.start > 0 and run.stop < len(u) and run.stop - run.start <= gap_n:
                 u[run] = True
         for run in _runs(u):                         # drop lone houses
-            if run.stop - run.start < run_n:
+            if run.stop - run.start < run_n or not _village(line[run], houses, size):
                 u[run] = False
         k = 0
         for (ri, rev), p in zip(chain, parts):
