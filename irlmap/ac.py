@@ -304,7 +304,13 @@ def safe_write(path, data) -> None:
         f.write(raw)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    for left in range(19, -1, -1):          # (a virus scanner or OneDrive may hold it for a moment)
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
 
 
 def cfg_broken(path) -> bool:

@@ -72,6 +72,7 @@ local LIVE = ac.getFolder(ac.FolderID.ACApps) .. '/lua/irlmap_traffic/live.json'
 if io.fileExists(LIVE) then io.deleteFile(LIVE) end
 local active, liveT = nil, 0
 local gliding = false
+local race               -- for a film: {push, kmh, gap, headway, accel, decel}: they race instead of driving calmly
 local sceneId
 local PARK_MIN = 900     -- m from the player for a parked car
 
@@ -267,24 +268,26 @@ local function init()
 end
 
 local function approach(vt, d)
-  return math.sqrt(vt * vt + 2 * DECEL * math.max(d, 0))
+  return math.sqrt(vt * vt + 2 * (race and race.decel or DECEL) * math.max(d, 0))
 end
 
 -- target speed of a car at lane distance s (m/s) and whether it has to stand
 local function target(idx, st, dt)
   local L = lanes[st.lane]
   local i0 = indexAt(L, st.s)
-  local v = L.v[i0] / 3.6
+  local fast, most = race and race.push or 1, race and race.kmh / 3.6 or 1e9
+  local GAP, HEADWAY = race and race.gap or GAP, race and race.headway or HEADWAY
+  local v = math.min(most, L.v[i0] / 3.6 * fast)
   for k = 1, 60 do                              -- lane speed ahead (corners, lower limits)
     local j = i0 + k
     if L.loop then j = (j - 1) % (#L.pts - 1) + 1 elseif j > #L.pts then break end
     local d = along(L, st.s, L.s[j])
     if d > 140 then break end
-    v = math.min(v, approach(L.v[j] / 3.6, d - 3))
+    v = math.min(v, approach(math.min(most, L.v[j] / 3.6 * fast), d - 3))
   end
   if not L.loop and L.s[#L.s] - st.s < 60 then v = math.min(v, approach(0, L.s[#L.s] - st.s - 20)) end
   local hold = false
-  for _, sp in ipairs(L.stops) do               -- stop lines
+  for _, sp in ipairs(race and {} or L.stops) do               -- stop lines
     local d = along(L, st.s, L.s[sp.i]) - 3.0   -- (the car's centre stops 3 m before the line)
     if d < -6 then
       st.cleared[sp.id] = nil
@@ -456,7 +459,7 @@ local function drive(idx, st, dt)
   local L = lanes[st.lane]
   local vt, hold = target(idx, st, dt)
   if hold then vt = 0 end
-  if vt > st.v then st.v = math.min(vt, st.v + ACCEL * dt)
+  if vt > st.v then st.v = math.min(vt, st.v + (race and race.accel or ACCEL) * dt)
   else
     -- brake at what it takes to reach vt by the time the planned decel would, never harder than HARD
     st.v = math.max(vt, st.v - math.max(DECEL, math.min(HARD, (st.v - vt) * 2.0)) * dt)
@@ -496,7 +499,7 @@ local function drive(idx, st, dt)
   local c = ac.getCar(idx)
   local far = c.position:distance(ac.getCar(0).position)
   local hidden = not visible(c.position)
-  if far > FAR then respawn(idx, st, 'far')
+  if far > FAR and not gliding then respawn(idx, st, 'far')
   elseif not L.loop and L.s[#L.s] - st.s < 40 and (hidden or st.waitT > 6) then respawn(idx, st, 'lane end')
   elseif st.waitT > 90 and hidden then respawn(idx, st, 'waited too long')
   end
@@ -522,6 +525,7 @@ local function updateCars(dt)
       if ok and type(d) == 'table' and d.scene and d.scene.id ~= sceneId then
         sceneId = d.scene.id
         gliding = d.scene.glide and true or false
+        race = d.scene.race
         if gliding then for q in pairs(cars) do physics.setGripDecrease(q, ac.Wheel.All, 0.97) end end
         for k, q in ipairs(d.scene.cars) do
           if cars[k] and lanes[q[1]] then cars[k].lane = q[1] place(k, cars[k], q[2] % lanes[q[1]].len) end

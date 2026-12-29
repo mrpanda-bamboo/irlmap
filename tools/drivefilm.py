@@ -6,7 +6,9 @@ A probe app drives the car along a traffic lane among the AI cars while Assetto 
 through the replay picture by picture (60 per second), so every frame is sharp and nothing stutters, however long one
 takes. scene.json: {"track", "car", "skin", "traffic", "time" (minutes), "weather", "scenes": {name: {
   "lane": 0, "at": [x, y], "kmh": 70, "drive": 14 (s), "skip": 3 (s before the film starts), "seconds": 8,
-  "cars": [[lane, metres ahead of the start], [lane, x, y], ...], "pass": true (overtakes),
+  "cars": [[lane, metres ahead of the start], [lane, x, y], ...], "pass": true (overtakes), "side": metres it moves over for that,
+  "rivals": [[car, skin], ...] with "race": {"push", "kmh", "gap", "headway", "accel", "decel"}: the other cars race,
+  "follow": metres it stays behind the one ahead,
   "path": [[x, y, z], ...] with "gap" (m between its points) and "stop": [x, y] instead of a lane,
   "cam": "chase" | "front" | "side" | "low" | "cockpit" | "hood" | "fixed", "pos": [x, y, z], "look": [x, y, z], "fov": 50}}}
 Several cameras from one drive (the game starts once): "views": [{"name", "at": s after the start, "seconds", "speed": recorded
@@ -72,7 +74,7 @@ local function traffic()
     if c[3] then q[#q + 1] = { c[1] + 1, metres(LANES[c[1] + 1].p, c[2], c[3]) }
     else q[#q + 1] = { c[1] + 1, metres(LANES[c[1] + 1].p, lane[li].x, -lane[li].z) + c[2] } end
   end
-  if #q > 0 then io.save(LIVE, JSON.stringify({ active = #q, scene = { id = 1, cars = q, glide = true } })) end
+  if #q > 0 then io.save(LIVE, JSON.stringify({ active = #q, scene = { id = 1, cars = q, glide = true, race = C.race } })) end
 end
 local shift, sent, stopped = C.left or 0, false, false
 local i0 = li
@@ -100,7 +102,7 @@ local function drive()
       end
     end
   end
-  shift = shift + ((slow and not coming and 3.3 or C.left or 0) - shift) * math.min(1, ac.getDeltaT() * 1.6)
+  shift = shift + ((slow and not coming and (C.side or 3.3) or C.left or 0) - shift) * math.min(1, ac.getDeltaT() * 1.6)
   local tgt = lane[ahead] - vec3(-along.z, 0, along.x) * shift - car.position
   -- "hold": how hard it is pulled back onto its lane (looking ahead alone cuts the corner of a hairpin)
   local w1, w2 = lane[idx(li - 1)], lane[idx(li + 1)]
@@ -114,7 +116,7 @@ local function drive()
     local rel = o.position - car.position
     local al = rel:dot(car.look)
     if al > 0 and al < 45 and math.abs(rel:dot(side)) < 2.0 and o.look:dot(car.look) > 0.2 then
-      vt = math.min(vt, math.max(0, o.speedKmh - 4 + (al - 12)))
+      vt = math.min(vt, math.max(0, o.speedKmh - (C.race and 0 or 4) + (al - (C.follow or 12)) * (C.race and 3 or 1)))
     end
   end
   local v = car.speedKmh
@@ -440,7 +442,7 @@ def main(scene_file, name, still=None):
         proc = ac.launch(c["track"], c["car"], c.get("skin") or skins[0], keyboard=True, vr=False,
                          session={"wind": 0, "time_mult": 0},    # (clouds, sun and shadows stand still)
                          time_of_day_min=c.get("time", 14 * 60), weather=c.get("weather", "clear"), 
-                         traffic=ac.traffic_cars(c.get("traffic", "normal"), c["track"], seed=c.get("seed", 7)),
+                         traffic=[tuple(q) for q in c["rivals"]] if c.get("rivals") else ac.traffic_cars(c.get("traffic", "normal"), c["track"], seed=c.get("seed", 7)),
                          hud={"timer": {"auto_open": False, "auto_reset": False}})
         t0 = time.time()
         while proc.poll() is None and time.time() - t0 < c.get("timeout", 2400) and not (out / "done.txt").exists():

@@ -4,7 +4,8 @@ as it was driven in the recording, with wind and rain. Without the game.
     py tools/filmsound.py <edit.json> <scenes.json> <out.wav>
 
 edit.json as for tools/cutfilm.py, and "music": [[bars, kind], ...]; a shot may say "engine": {"car", "event", "gain"} or false,
-"rev": [[seconds, rpm, gas], ...] (an engine over a black picture), "rain": [[seconds, 0..1], ...]."""
+"rev": [[seconds, rpm, gas], ...] (an engine over a black picture), "rain": [[seconds, 0..1], ...], "also": more cars.
+"bpm" and "key" (half tones) change the music. Works for tools/shorts.py too."""
 
 import json
 import subprocess
@@ -92,6 +93,8 @@ def shot_sound(job):
         y = engine(say.get("car", c["car"]), event, rpm, gas, k)
         m = min(n, y.shape[1])
         out[:, :m] += y[:, :m] * near[:m]
+        for o in s.get("also", []):          # other cars in the picture: {"car", "gain", "rpm": times the own}
+            put(engine(o["car"], "engine_ext", np.minimum(rpm * o.get("rpm", 1), o.get("top", 8800)), gas, f"{k}_{o['car']}"), o.get("gain", 0.4))
         air = np.interp(np.arange(n) / SR, steps, np.clip(v / 100, 0, 1.4) ** 1.5)
         put(np.stack([fm.noise(n, 120, 700), fm.noise(n, 120, 700)]) * air * 0.10)
     if s.get("rain"):
@@ -105,11 +108,16 @@ def main(edit, scenes, out):
     e = json.loads(Path(edit).read_text(encoding="utf-8"))
     film = json.loads(Path(scenes).read_text(encoding="utf-8"))
     fm.rng = np.random.default_rng(5)
+    fm.BEAT = 60 / e.get("bpm", 120)
+    fm.BAR = 4 * fm.BEAT
+    key = 2 ** (e.get("key", 0) / 12)                                  # half tones up or down
+    hz = fm.hz
+    fm.hz = lambda n: hz(n) * key
     music = fm.make([tuple(p) for p in e["music"]])
     f = np.fft.rfftfreq(music.shape[1], 1 / SR)                       # a little more air above 3.5 kHz
     music = np.fft.irfft(np.fft.rfft(music, axis=1) * (1 + 0.8 * f ** 2 / (f ** 2 + 3500.0 ** 2)), music.shape[1], axis=1)
     fm.rng = np.random.default_rng(11)
-    total = int(sum(length(s) for s in e["shots"]) * SR)
+    total = sum(int(length(s) * SR) for s in e["shots"])
     with ThreadPoolExecutor(6) as pool:
         parts = list(pool.map(shot_sound, [(film, k, s) for k, s in enumerate(e["shots"])]))
     cars = np.concatenate(parts, axis=1)[:, :total]
